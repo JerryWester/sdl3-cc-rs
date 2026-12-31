@@ -1,0 +1,33 @@
+name: Checks
+
+on: push
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: No crate may build C code
+        run: |
+          tree=$(cargo tree --locked --target all --edges normal,build --prefix none)
+          echo "$tree"
+          ! grep -E '^(cc|cmake|bindgen|pkg-config|vcpkg) ' <<< "$tree"

@@ -1,0 +1,309 @@
+//! Tests of everything together, on a system with made-up devices.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use super::*;
+use crate::hid::fake::{FakeDevice, FakeSystem};
+use crate::ids::*;
+
+fn ms(milliseconds: u64) -> Duration {
+    Duration::from_millis(milliseconds)
+}
+
+fn info(path: &str) -> HidInfo {
+    HidInfo {
+        path: path.to_owned(),
+        vendor_id: VENDOR_8BITDO,
+        product_id: ULTIMATE_2_WIRELESS,
+        version: 0x0114,
+        manufacturer: "8BitDo".to_owned(),
+        product: "Ultimate 2 Wireless".to_owned(),
+        bus: Bus::Usb,
+        ..Default::default()
+    }
+}
+
+/// A report with nothing pressed, changed at some bytes.
+fn report(changes: &[(usize, u8)]) -> Vec<u8> {
+    let mut report = vec![0; 34];
+    report[..8].copy_from_slice(&[0x04, 0x0f, 0x7f, 0x7f, 0x7f, 0x7f, 0, 0]);
+    for &(byte, value) in changes {
+        report[byte] = value;
+    }
+    report
+}
+
+fn device() -> Arc<FakeDevice> {
+    let device = Arc::new(FakeDevice::default());
+    device.push(&report(&[]));
+    device
+}
+
+fn setup() -> (Arc<FakeSystem>, Arc<FakeDevice>, Gamepads) {
+    let (system, device) = (Arc::new(FakeSystem::default()), device());
+    system.plug(info("one"), &device);
+    let gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    (system, device, gamepads)
+}
+
+fn events(gamepads: &mut Gamepads) -> Vec<EventKind> {
+    std::iter::from_fn(|| gamepads.next_event())
+        .map(|event| event.kind)
+        .collect()
+}
+
+fn button(button: Button, pressed: bool) -> EventKind {
+    EventKind::Button { button, pressed }
+}
+
+#[test]
+fn a_press_becomes_an_event_and_a_state() {
+    let (_, device, mut gamepads) = setup();
+    assert_eq!(events(&mut gamepads), [EventKind::Added]);
+    // PL and L4, which Windows has no names for, and up on the pad.
+    device.push(&report(&[
+        (8, 0x20),
+        (10, 0x01),
+        (1, 0),
+        (2, 255),
+        (7, 255),
+    ]));
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "8Bitdo Ultimate 2 Wireless Controller");
+    let pressed: Vec<_> = Button::ALL
+        .iter()
+        .filter(|&&button| gamepad.is_pressed(button))
+        .collect();
+    assert_eq!(
+        pressed,
+        [&Button::DpadUp, &Button::LeftPaddle1, &Button::LeftPaddle2]
+    );
+    assert_eq!(gamepad.axis(Axis::LeftX), 32767);
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 0);
+    assert_eq!(gamepad.axis_f32(Axis::LeftX), 1.0);
+    assert_eq!(gamepad.label(Button::East), Some(ButtonLabel::B));
+
+    let events = events(&mut gamepads);
+    let buttons: Vec<_> = events
+        .iter()
+        .filter(|kind| matches!(kind, EventKind::Button { .. }))
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            &button(Button::DpadUp, true),
+            &button(Button::LeftPaddle2, true),
+            &button(Button::LeftPaddle1, true)
+        ]
+    );
+    assert!(events.contains(&EventKind::Axis {
+        axis: Axis::LeftTrigger,
+        value: 32767
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|kind| matches!(kind, EventKind::RawButton { .. } | EventKind::Sensor { .. }))
+    );
+}
+
+#[test]
+fn a_lost_controller_lets_go() {
+    let (system, device, mut gamepads) = setup();
+    device.push(&report(&[(8, 0x01), (6, 255), (9, 0x10)]));
+    gamepads.update_at(ms(1));
+    events(&mut gamepads);
+
+    // Reading fails before the system has noticed.
+    device.is_gone.store(true, Ordering::Relaxed);
+    gamepads.update_at(ms(2));
+    assert_eq!(
+        events(&mut gamepads),
+        [
+            EventKind::Axis {
+                axis: Axis::RightTrigger,
+                value: 0
+            },
+            button(Button::South, false),
+            button(Button::Guide, false),
+            EventKind::Removed
+        ]
+    );
+    assert_eq!(gamepads.iter().count(), 0);
+    // It isn't opened again until something changes.
+    gamepads.update_at(ms(3));
+    assert_eq!(system.opened.load(Ordering::Relaxed), 1);
+
+    system.unplug("one");
+    system.plug(info("one"), &self::device());
+    gamepads.update_at(ms(4));
+    let event = gamepads.next_event().unwrap();
+    assert_eq!((event.kind, event.gamepad.0), (EventKind::Added, 2));
+}
+
+#[test]
+fn controllers_come_and_go() {
+    let (system, _, mut gamepads) = setup();
+    system.plug(info("two"), &device());
+    system.plug(
+        HidInfo {
+            vendor_id: 0x1234,
+            ..info("unknown")
+        },
+        &device(),
+    );
+    gamepads.update_at(ms(1));
+    assert_eq!(events(&mut gamepads), [EventKind::Added; 2]);
+    system.unplug("one");
+    gamepads.update_at(ms(2));
+    assert_eq!(events(&mut gamepads), [EventKind::Removed]);
+    let paths: Vec<_> = gamepads.iter().map(Gamepad::path).collect();
+    assert_eq!(paths, ["two"]);
+}
+
+#[test]
+fn guide_stays_pressed_for_a_while() {
+    let (_, device, mut gamepads) = setup();
+    events(&mut gamepads);
+    device.push(&report(&[(9, 0x10)]));
+    device.push(&report(&[]));
+    gamepads.update_at(ms(1000));
+    gamepads.update_at(ms(1249));
+    let guide = |events: Vec<EventKind>| -> Vec<EventKind> {
+        let events = events.into_iter();
+        events
+            .filter(|kind| matches!(kind, EventKind::Button { .. }))
+            .collect()
+    };
+    assert_eq!(guide(events(&mut gamepads)), [button(Button::Guide, true)]);
+    gamepads.update_at(ms(1250));
+    assert_eq!(guide(events(&mut gamepads)), [button(Button::Guide, false)]);
+}
+
+#[test]
+fn rumble_ends_and_is_repeated() {
+    let (_, device, mut gamepads) = setup();
+    // The thread needs a moment for each report.
+    let wait_for = |count: usize| {
+        for _ in 0..500 {
+            if device.written.lock().unwrap().len() >= count {
+                break;
+            }
+            std::thread::sleep(ms(5));
+        }
+        device.written.lock().unwrap().clone()
+    };
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    assert!(gamepad.can_rumble());
+    assert!(matches!(
+        gamepad.rumble_triggers(1, 1, None),
+        Err(Error::Unsupported)
+    ));
+    let start = gamepads.epoch.elapsed();
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    gamepad.rumble(0xffff, 0x8000, ms(3000)).unwrap();
+    let on = vec![5, 255, 128, 0, 0];
+    let off = vec![5, 0, 0, 0, 0];
+    assert_eq!(wait_for(1), std::slice::from_ref(&on));
+    gamepads.update_at(start + ms(1000));
+    assert_eq!(wait_for(1).len(), 1);
+    gamepads.update_at(start + ms(2900));
+    assert_eq!(wait_for(2), [on.clone(), on.clone()]);
+    gamepads.update_at(start + ms(9000));
+    assert_eq!(wait_for(3), [on.clone(), on.clone(), off.clone()]);
+
+    // The end of the program stops it too.
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    gamepad.rumble(0xffff, 0x8000, None).unwrap();
+    wait_for(4);
+    drop(gamepads);
+    assert_eq!(device.written.lock().unwrap()[3..], [on, off]);
+}
+
+#[test]
+fn sensors_only_when_wanted() {
+    let (_, device, mut gamepads) = setup();
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    assert!(gamepad.has_sensor(Sensor::Gyroscope));
+    assert_eq!(gamepad.sensor(Sensor::Gyroscope), None);
+    gamepad.set_sensor_enabled(Sensor::Gyroscope, true).unwrap();
+    device.push(&report(&[]));
+    device.push(&report(&[]));
+    gamepads.update_at(ms(1));
+    let times: Vec<_> = events(&mut gamepads)
+        .into_iter()
+        .filter_map(|kind| match kind {
+            EventKind::Sensor {
+                sensor,
+                sensor_time,
+                ..
+            } => Some((sensor, sensor_time)),
+            _ => None,
+        })
+        .collect();
+    let gyroscope = |time| (Sensor::Gyroscope, ms(time));
+    assert_eq!(times, [gyroscope(0), gyroscope(1)]);
+}
+
+#[test]
+fn mappings_can_change_while_in_use() {
+    let (_, device, mut gamepads) = setup();
+    device.push(&report(&[(8, 0x01)]));
+    gamepads.update_at(ms(1));
+    events(&mut gamepads);
+
+    let gamepad = gamepads.iter().next().unwrap();
+    let line = gamepad.mapping();
+    assert!(line.starts_with("0300"), "{line}");
+    let line = line
+        .replace(",*,", ",Mine,")
+        .replace(",a:b0,", ",a:b1,")
+        .replace(",b:b1,", ",b:b0,");
+    assert_ne!(line, gamepad.mapping());
+    assert!(gamepads.add_mapping(&line).unwrap());
+    assert_eq!(
+        events(&mut gamepads),
+        [button(Button::South, false), EventKind::Remapped]
+    );
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "Mine");
+    device.push(&report(&[(8, 0x01)]));
+    gamepads.update_at(ms(2));
+    assert_eq!(events(&mut gamepads), [button(Button::East, true)]);
+    // The same again is no change.
+    gamepads.add_mapping(&line).unwrap();
+    assert_eq!(events(&mut gamepads), []);
+}
+
+#[test]
+fn raw_events_and_focus() {
+    let (_, device, mut gamepads) = setup();
+    events(&mut gamepads);
+    gamepads.set_raw_events(true);
+    device.push(&report(&[(8, 0x02), (14, 50)]));
+    gamepads.update_at(ms(1));
+    let battery = Battery {
+        state: PowerState::Discharging,
+        percent: 50,
+    };
+    assert_eq!(
+        events(&mut gamepads),
+        [
+            EventKind::RawButton {
+                button: 1,
+                pressed: true
+            },
+            button(Button::East, true),
+            EventKind::Battery(battery)
+        ]
+    );
+    gamepads.set_raw_events(false);
+    gamepads.set_input_enabled(false);
+    device.push(&report(&[(8, 0x01), (14, 50)]));
+    gamepads.update_at(ms(2));
+    assert_eq!(events(&mut gamepads), [button(Button::East, false)]);
+    assert_eq!(gamepads.iter().next().unwrap().battery(), Some(battery));
+}
