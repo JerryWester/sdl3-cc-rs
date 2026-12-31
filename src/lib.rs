@@ -188,6 +188,8 @@ enum State {
     Open(Box<Gamepad>),
     /// A dongle without a controller.
     Waiting(Box<Gamepad>),
+    /// Something that its driver can't read.
+    Unsupported,
     /// It could not be opened, or has stopped to answer. The next change of
     /// the system's devices is a reason to try again.
     Failed,
@@ -259,12 +261,26 @@ impl Gamepads {
     }
 
     fn update_at(&mut self, now: Duration) {
+        // One that is charged from this computer is often still connected over
+        // Bluetooth too.
+        let wired: Vec<_> = self
+            .iter()
+            .filter(|gamepad| gamepad.bus() == Bus::Usb)
+            .filter_map(address)
+            .collect();
+        let is_double = |gamepad: &Gamepad| {
+            gamepad.bus() == Bus::Bluetooth
+                && address(gamepad).is_some_and(|address| wired.contains(&address))
+        };
+        let mut players: Vec<_> = self.iter().map(Gamepad::player).collect();
         for device in &mut self.devices {
             device.state = match std::mem::replace(&mut device.state, State::Failed) {
                 State::Open(mut gamepad) => match gamepad.update(now, &mut self.events) {
-                    Ok(()) if gamepad.is_connected() => State::Open(gamepad),
+                    Ok(()) if gamepad.is_connected() && !is_double(&gamepad) => {
+                        State::Open(gamepad)
+                    }
                     Ok(()) => {
-                        log::info!("the gamepad {:?} has left its dongle", gamepad.name());
+                        log::info!("the gamepad {:?} has been disconnected", gamepad.name());
                         remove(&mut gamepad, now, &mut self.events);
                         State::Waiting(gamepad)
                     }
@@ -274,11 +290,13 @@ impl Gamepads {
                         State::Failed
                     }
                 },
-                State::Waiting(mut gamepad) => match gamepad.wait() {
-                    Ok(()) if gamepad.is_connected() => {
+                State::Waiting(mut gamepad) => match gamepad.wait(now) {
+                    Ok(()) if gamepad.is_connected() && !is_double(&gamepad) => {
+                        let player = first_free(&players);
+                        players.push(player);
                         self.last_id += 1;
                         let id = GamepadId(self.last_id);
-                        gamepad.renew(id, &self.mappings, self.accepts_input);
+                        gamepad.renew(id, player, &self.mappings, self.accepts_input);
                         log::info!("found the gamepad {gamepad:?}");
                         self.events.push(id, now, EventKind::Added);
                         State::Open(gamepad)
@@ -289,7 +307,7 @@ impl Gamepads {
                         State::Failed
                     }
                 },
-                State::Failed => State::Failed,
+                state => state,
             };
         }
         let count = self.backend.change_count();
@@ -310,7 +328,7 @@ impl Gamepads {
             .iter()
             .filter_map(|device| match &device.state {
                 State::Open(gamepad) => Some(&**gamepad),
-                State::Waiting(_) | State::Failed => None,
+                _ => None,
             })
     }
 
@@ -319,7 +337,7 @@ impl Gamepads {
         let devices = self.devices.iter_mut();
         devices.filter_map(|device| match &mut device.state {
             State::Open(gamepad) => Some(&mut **gamepad),
-            State::Waiting(_) | State::Failed => None,
+            _ => None,
         })
     }
 
@@ -387,7 +405,7 @@ impl Gamepads {
 
     /// `HIDAPI_UpdateDeviceList`.
     fn find_devices(&mut self, now: Duration) {
-        let found = match self.backend.enumerate() {
+        let mut found = match self.backend.enumerate() {
             Ok(found) => found,
             Err(err) => {
                 log::warn!("could not look for gamepads: {err}");
@@ -398,7 +416,7 @@ impl Gamepads {
             let is_present = found.iter().any(|info| info.path == device.path);
             match &mut device.state {
                 State::Failed => false,
-                State::Waiting(_) => is_present,
+                State::Waiting(_) | State::Unsupported => is_present,
                 State::Open(gamepad) => {
                     if !is_present {
                         remove(gamepad, now, &mut self.events);
@@ -407,6 +425,8 @@ impl Gamepads {
                 }
             }
         });
+        // What Windows reads has to wait for what the drivers here can't.
+        found.sort_by_key(|info| info.source != Source::Hid);
         for info in &found {
             if ignore::is_ignored(info) {
                 log::debug!("ignored {info:?}");
@@ -420,6 +440,9 @@ impl Gamepads {
                 other.source == Source::Hid
                     && is_same_model(other)
                     && drivers::find(other).is_some()
+                    && !self.devices.iter().any(|device| {
+                        device.path == other.path && matches!(device.state, State::Unsupported)
+                    })
             };
             if info.source != Source::Hid && found.iter().any(is_better) {
                 log::debug!("left {info:?} to its own driver");
@@ -448,19 +471,34 @@ impl Gamepads {
                 return;
             }
         };
-        let start = start(&info, &*device);
+        let Some(start) = start(&info, &*device) else {
+            log::debug!("the driver can't read {info:?}");
+            let state = State::Unsupported;
+            self.devices.push(Device { path, state });
+            return;
+        };
         self.last_id += 1;
+        let players: Vec<_> = self.iter().map(Gamepad::player).collect();
+        let shared = gamepad::Shared {
+            mappings: &self.mappings,
+            rumbler: self.rumbler.clone(),
+            epoch: self.epoch,
+        };
         let mut gamepad = Gamepad::new(
             GamepadId(self.last_id),
             info,
             device,
             start,
-            &self.mappings,
-            self.rumbler.clone(),
-            self.epoch,
+            first_free(&players),
+            shared,
         );
         gamepad.set_accepts_input(self.accepts_input);
-        let state = if gamepad.is_connected() {
+        let is_double = gamepad.bus() == Bus::Bluetooth
+            && address(&gamepad).is_some()
+            && self
+                .iter()
+                .any(|other| other.bus() == Bus::Usb && address(other) == address(&gamepad));
+        let state = if gamepad.is_connected() && !is_double {
             log::info!("found the gamepad {gamepad:?}");
             self.events.push(gamepad.id(), now, EventKind::Added);
             State::Open(Box::new(gamepad))
@@ -471,6 +509,19 @@ impl Gamepads {
     }
 }
 
+/// The first number that no player has.
+fn first_free(players: &[usize]) -> usize {
+    (0..)
+        .find(|player| !players.contains(player))
+        .unwrap_or_default()
+}
+
+/// What tells that two devices are the same controller.
+fn address(gamepad: &Gamepad) -> Option<(u16, String)> {
+    let serial = gamepad.serial()?.to_owned();
+    Some((gamepad.vendor_id(), serial))
+}
+
 fn remove(gamepad: &mut Gamepad, now: Duration, events: &mut Events) {
     gamepad.disconnect(now, events);
     events.push(gamepad.id(), now, EventKind::Removed);
@@ -479,7 +530,7 @@ fn remove(gamepad: &mut Gamepad, now: Duration, events: &mut Events) {
 impl Drop for Gamepads {
     /// Stops all rumble.
     fn drop(&mut self) {
-        self.iter_mut().for_each(Gamepad::stop_rumble);
+        self.iter_mut().for_each(Gamepad::close);
         self.rumbler.stop();
     }
 }

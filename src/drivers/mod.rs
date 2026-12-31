@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use crate::hid::{HidDevice, HidInfo, Source};
 use crate::joystick::Joystick;
+use crate::types::GamepadKind;
 
 mod eightbitdo;
 pub(crate) mod generic;
+mod playstation;
+mod steam;
 mod steam_triton;
 pub(crate) mod xinput;
 
@@ -23,11 +26,32 @@ pub(crate) trait Driver: Send {
         true
     }
 
-    /// Does what has to be done from time to time.
-    fn maintain(&mut self, _device: &dyn HidDevice, _now: Duration) {}
+    /// Prepares a controller that has just been connected, before `joystick`.
+    /// `player` counts from 0.
+    fn open(&mut self, _device: &dyn HidDevice, _player: usize) {}
 
-    /// Reads all waiting reports. An error means that the controller is gone.
-    fn update(&mut self, device: &dyn HidDevice, joystick: &mut Joystick) -> io::Result<()>;
+    /// Leaves the controller as other programs expect it.
+    fn close(&mut self, _device: &dyn HidDevice) {}
+
+    /// Reads all waiting reports, and does what has to be done from time to
+    /// time. An error means that the controller is gone.
+    fn update(
+        &mut self,
+        device: &dyn HidDevice,
+        joystick: &mut Joystick,
+        now: Duration,
+    ) -> io::Result<()>;
+
+    /// Other reports to send, before the one from `rumble`.
+    fn take_reports(&mut self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    /// A waiting report is replaced by a newer one if they have the same length
+    /// and start with as many of the same bytes.
+    fn report_header_length(&self) -> usize {
+        1
+    }
 
     /// Called when the first sensor is turned on or the last one off.
     fn set_sensors_enabled(
@@ -68,10 +92,13 @@ pub(crate) struct Start {
     /// A better name than the controller has for itself.
     pub name: Option<&'static str>,
     pub serial: Option<String>,
+    /// The family, if the ids don't tell it.
+    pub kind: GamepadKind,
 }
 
 type IsSupportedFn = fn(&HidInfo) -> bool;
-pub(crate) type StartFn = fn(&HidInfo, &dyn HidDevice) -> Start;
+/// `None` if the device turns out to be something else.
+pub(crate) type StartFn = fn(&HidInfo, &dyn HidDevice) -> Option<Start>;
 
 /// The driver for a controller, if one of them knows it.
 pub(crate) fn find(info: &HidInfo) -> Option<StartFn> {
@@ -80,8 +107,10 @@ pub(crate) fn find(info: &HidInfo) -> Option<StartFn> {
         Source::XInput(_) => return Some(xinput::start),
         Source::DirectInput => return Some(generic::start),
     }
-    let drivers: [(IsSupportedFn, StartFn); 2] = [
+    let drivers: [(IsSupportedFn, StartFn); 4] = [
         (eightbitdo::is_supported, eightbitdo::start),
+        (playstation::is_supported, playstation::start),
+        (steam::is_supported, steam::start),
         (steam_triton::is_supported, steam_triton::start),
     ];
     let mut drivers = drivers.into_iter();

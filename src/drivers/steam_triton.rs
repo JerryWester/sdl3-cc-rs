@@ -11,7 +11,7 @@ use super::{Driver, Start};
 use crate::hid::{HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::{Joystick, hat};
-use crate::types::{Battery, Button, PowerState, Sensor};
+use crate::types::{Battery, Button, GamepadKind, PowerState, Sensor};
 
 const REPORT_STATE: u8 = 0x42;
 const REPORT_BATTERY: u8 = 0x43;
@@ -103,8 +103,8 @@ struct Triton {
     known_reports: Vec<u8>,
 }
 
-pub(super) fn start(info: &HidInfo, _: &dyn HidDevice) -> Start {
-    Start {
+pub(super) fn start(info: &HidInfo, _: &dyn HidDevice) -> Option<Start> {
+    Some(Start {
         driver: Box::new(Triton {
             is_connected: !is_dongle(info.product_id),
             has_sensors_on: false,
@@ -115,7 +115,8 @@ pub(super) fn start(info: &HidInfo, _: &dyn HidDevice) -> Start {
         }),
         name: Some("Steam Controller"),
         serial: None,
-    }
+        kind: GamepadKind::Standard,
+    })
 }
 
 fn set_settings(device: &dyn HidDevice, settings: &[(u8, u16)]) -> io::Result<()> {
@@ -138,6 +139,21 @@ impl Triton {
             self.is_connected = is_connected;
             self.has_sensors_on = false;
             self.maintained_at = None;
+        }
+    }
+
+    fn maintain(&mut self, device: &dyn HidDevice, now: Duration) {
+        if self
+            .maintained_at
+            .is_some_and(|last| now < last + MAINTENANCE_INTERVAL)
+        {
+            return;
+        }
+        self.maintained_at = Some(now);
+        let settings = [(SETTING_LIZARD_MODE, 0), (SETTING_IMU_MODE, IMU_RAW)];
+        let count = if self.has_sensors_on { 2 } else { 1 };
+        if let Err(err) = set_settings(device, &settings[..count]) {
+            log::debug!("could not keep a Steam Controller from being a mouse: {err}");
         }
     }
 
@@ -240,24 +256,17 @@ impl Driver for Triton {
         self.is_connected
     }
 
-    fn maintain(&mut self, device: &dyn HidDevice, now: Duration) {
-        if self
-            .maintained_at
-            .is_some_and(|last| now < last + MAINTENANCE_INTERVAL)
-        {
-            return;
-        }
-        self.maintained_at = Some(now);
-        let settings = [(SETTING_LIZARD_MODE, 0), (SETTING_IMU_MODE, IMU_RAW)];
-        let count = if self.has_sensors_on { 2 } else { 1 };
-        if let Err(err) = set_settings(device, &settings[..count]) {
-            log::debug!("could not keep a Steam Controller from being a mouse: {err}");
-        }
-    }
-
-    fn update(&mut self, device: &dyn HidDevice, joystick: &mut Joystick) -> io::Result<()> {
+    fn update(
+        &mut self,
+        device: &dyn HidDevice,
+        joystick: &mut Joystick,
+        now: Duration,
+    ) -> io::Result<()> {
         let mut data = [0; PACKET_LENGTH];
         let was_connected = self.is_connected;
+        if was_connected {
+            self.maintain(device, now);
+        }
         while self.is_connected == was_connected {
             match device.read(&mut data, Duration::ZERO)? {
                 0 => break,
@@ -357,7 +366,9 @@ mod tests {
     #[test]
     fn both_clocks_of_the_sensors() {
         let device = FakeDevice::default();
-        let mut driver = start(&info(STEAM_CONTROLLER_2, None), &device).driver;
+        let mut driver = start(&info(STEAM_CONTROLLER_2, None), &device)
+            .unwrap()
+            .driver;
         let mut joystick = driver.joystick();
         joystick.enable_sensor(Sensor::Accelerometer, true);
         driver.set_sensors_enabled(&device, true).unwrap();
@@ -374,7 +385,9 @@ mod tests {
             state(REPORT_STATE, &[(30, &[101, 0, 0, 0])]),
         ] {
             device.push(&report);
-            driver.update(&device, &mut joystick).unwrap();
+            driver
+                .update(&device, &mut joystick, Duration::ZERO)
+                .unwrap();
             for change in joystick.take_changes() {
                 if let crate::joystick::Change::Sensor {
                     data, sensor_time, ..
@@ -394,7 +407,9 @@ mod tests {
     #[test]
     fn strange_reports_do_no_harm() {
         let device = FakeDevice::default();
-        let mut driver = start(&info(STEAM_CONTROLLER_2, None), &device).driver;
+        let mut driver = start(&info(STEAM_CONTROLLER_2, None), &device)
+            .unwrap()
+            .driver;
         let mut joystick = driver.joystick();
         driver.set_sensors_enabled(&device, true).unwrap();
         for id in 0..=255 {
@@ -404,7 +419,9 @@ mod tests {
                 device.push(&report);
             }
         }
-        driver.update(&device, &mut joystick).unwrap();
+        driver
+            .update(&device, &mut joystick, Duration::ZERO)
+            .unwrap();
         assert!(driver.is_connected());
     }
 }

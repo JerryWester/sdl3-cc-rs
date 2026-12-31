@@ -2,8 +2,42 @@
 
 pub const VENDOR_8BITDO: u16 = 0x2dc8;
 pub const VENDOR_VALVE: u16 = 0x28de;
+pub const VENDOR_SONY: u16 = 0x054c;
+pub const VENDOR_NACON_ALT: u16 = 0x3285;
+pub const VENDOR_PDP: u16 = 0x0e6f;
+pub const VENDOR_RAZER: u16 = 0x1532;
+
+#[cfg(test)]
+pub const DS4: u16 = 0x05c4;
+pub const DS4_DONGLE: u16 = 0x0ba0;
+/// A case with more buttons around a DualShock 4.
+pub const DS4_STRIKEPAD: u16 = 0x05c5;
+#[cfg(test)]
+pub const DS5: u16 = 0x0ce6;
+pub const DS5_EDGE: u16 = 0x0df2;
+pub const NACON_REVOLUTION_5_PRO_PS4_WIRELESS: u16 = 0x0d16;
+pub const NACON_REVOLUTION_5_PRO_PS5_WIRELESS: u16 = 0x0d18;
+pub const NACON_REVOLUTION_5_PRO_PS5_WIRED: u16 = 0x0d19;
+pub const RAZER_KITSUNE: u16 = 0x1012;
+pub const RAZER_RAIJU_V3_PRO_PS5_WIRED: u16 = 0x1024;
+pub const RAZER_RAIJU_V3_PRO_PS5_WIRELESS: u16 = 0x1026;
+pub const RAZER_WOLVERINE_V2_PRO_PS5_WIRED: u16 = 0x100b;
+pub const RAZER_WOLVERINE_V2_PRO_PS5_WIRELESS: u16 = 0x100c;
+pub const VICTRIX_FS_PRO: u16 = 0x0203;
+pub const VICTRIX_FS_PRO_V2: u16 = 0x0207;
 
 /// The Steam Controller of 2026 and its two dongles.
+pub const STEAM_CONTROLLER_DONGLE: u16 = 0x1142;
+/// All of 2015, the dongle too.
+pub const STEAM_CONTROLLERS: [u16; 7] = [
+    0x1101,
+    0x1102,
+    0x1105,
+    0x1106,
+    STEAM_CONTROLLER_DONGLE,
+    0x1201,
+    0x1202,
+];
 pub const STEAM_CONTROLLER_2: u16 = 0x1302;
 pub const STEAM_CONTROLLER_2_BT: u16 = 0x1303;
 pub const STEAM_PROTEUS_DONGLE: u16 = 0x1304;

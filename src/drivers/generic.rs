@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::{Driver, Start, hat_from_clock};
 use crate::hid::{HidDevice, HidInfo};
 use crate::joystick::{Joystick, hat};
+use crate::types::GamepadKind;
 
 pub(crate) const REPORT_LENGTH: usize = 4;
 
@@ -32,14 +33,14 @@ struct Generic {
     has_rumble: bool,
 }
 
-pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Start {
+pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
     let mut parts = [0; FEATURE_LENGTH];
     parts[0] = FEATURE_PARTS;
     if let Err(err) = device.feature_report(&mut parts) {
         log::warn!("could not ask for the parts of {info:?}: {err}");
     }
     let [_, axes, buttons, hats, rumble] = parts;
-    Start {
+    Some(Start {
         driver: Box::new(Generic {
             axes: axes.into(),
             buttons: buttons.into(),
@@ -48,7 +49,8 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Start {
         }),
         name: None,
         serial: None,
-    }
+        kind: GamepadKind::Standard,
+    })
 }
 
 impl Driver for Generic {
@@ -56,7 +58,12 @@ impl Driver for Generic {
         Joystick::new_generic(self.axes, self.buttons, self.hats)
     }
 
-    fn update(&mut self, device: &dyn HidDevice, joystick: &mut Joystick) -> io::Result<()> {
+    fn update(
+        &mut self,
+        device: &dyn HidDevice,
+        joystick: &mut Joystick,
+        _: Duration,
+    ) -> io::Result<()> {
         let mut report = [0; REPORT_LENGTH];
         while device.read(&mut report, Duration::ZERO)? == REPORT_LENGTH {
             let [part, index, low, high] = report;

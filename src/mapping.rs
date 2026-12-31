@@ -5,6 +5,7 @@
 //! an axis and `h` for a hat's direction.
 
 use crate::ids::*;
+use crate::models;
 use crate::types::{Axis, Button, FaceStyle, GamepadKind};
 use crate::{Error, Guid, joystick::hat};
 
@@ -183,8 +184,12 @@ impl Mapping {
 
     /// The mapping for controllers whose drivers read HID reports, which all
     /// have the same order of parts. `SDL_CreateMappingForHIDAPIGamepad`.
-    fn for_hid(guid: Guid) -> Self {
+    fn for_hid(guid: Guid, kind: GamepadKind) -> Self {
         let id = (guid.vendor_id(), guid.product_id());
+        let known = models::find(id.0, id.1).map(|(kind, _)| kind);
+        let kind = known
+            .filter(|kind| *kind != GamepadKind::Standard)
+            .unwrap_or(kind);
         let is_nintendo_style = matches!(
             id,
             (
@@ -223,6 +228,14 @@ impl Mapping {
                 "misc1:b11,paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,touchpad:b17,\
                  misc2:b16,misc3:b19,misc4:b18,misc5:b21,misc6:b20,"
             }
+            (VENDOR_VALVE, product_id) if STEAM_CONTROLLERS.contains(&product_id) => {
+                "paddle1:b11,paddle2:b12,"
+            }
+            (VENDOR_SONY, DS5_EDGE) => {
+                "touchpad:b11,misc1:b12,paddle1:b16,paddle2:b15,paddle3:b14,paddle4:b13,"
+            }
+            _ if kind == GamepadKind::Ps4 => "touchpad:b11,",
+            _ if kind == GamepadKind::Ps5 => "touchpad:b11,misc1:b12,",
             _ => "",
         };
         let fields = format!(
@@ -453,7 +466,13 @@ impl MappingDb {
     }
 
     /// The mapping for a controller, `SDL_PrivateGetGamepadMappingForGUID`.
+    #[cfg(test)]
     pub fn get(&self, guid: Guid) -> Mapping {
+        self.get_for(guid, GamepadKind::Standard)
+    }
+
+    /// The best mapping for a controller. `kind` is what its driver says.
+    pub fn get_for(&self, guid: Guid, kind: GamepadKind) -> Mapping {
         let entry = [(true, true), (true, false), (false, true), (false, false)]
             .into_iter()
             .find_map(|(match_version, match_crc)| self.find(guid, match_version, match_crc));
@@ -463,7 +482,7 @@ impl MappingDb {
                 Some(entry) => Mapping::new(&entry.name, &entry.fields, guid),
                 None => Mapping::new("*", XINPUT, guid),
             },
-            None if guid.is_hid() => Mapping::for_hid(guid),
+            None if guid.is_hid() => Mapping::for_hid(guid, kind),
             None => Mapping::new("*", "", guid),
         }
     }

@@ -8,7 +8,7 @@ use super::{Driver, Start, hat_from_clock, remap};
 use crate::hid::{Bus, HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::Joystick;
-use crate::types::{Axis, Battery, Button, PowerState, Sensor};
+use crate::types::{Axis, Battery, Button, GamepadKind, PowerState, Sensor};
 
 // The numbers of the joystick buttons that not all controllers have. Those
 // before are in the order of `Button`.
@@ -72,7 +72,7 @@ struct EightBitDo {
 }
 
 /// Finds out what the controller can do. `HIDAPI_Driver8BitDo_InitDevice`.
-pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Start {
+pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
     const ATTEMPTS: usize = 5;
 
     let mut driver = EightBitDo {
@@ -134,11 +134,12 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Start {
         PRO_3 => Some("8BitDo Pro 3"),
         _ => None,
     };
-    Start {
+    Some(Start {
         driver: Box::new(driver),
         name,
         serial,
-    }
+        kind: GamepadKind::Standard,
+    })
 }
 
 fn read_feature(
@@ -384,7 +385,12 @@ impl Driver for EightBitDo {
         joystick
     }
 
-    fn update(&mut self, device: &dyn HidDevice, joystick: &mut Joystick) -> io::Result<()> {
+    fn update(
+        &mut self,
+        device: &dyn HidDevice,
+        joystick: &mut Joystick,
+        _: Duration,
+    ) -> io::Result<()> {
         let mut data = [0; PACKET_LENGTH];
         loop {
             match device.read(&mut data, Duration::ZERO)? {
@@ -443,14 +449,16 @@ mod tests {
     fn read(product_id: u16, reports: &[Vec<u8>]) -> Joystick {
         let device = FakeDevice::default();
         device.push(&reports[0]);
-        let mut driver = start(&info(product_id), &device).driver;
+        let mut driver = start(&info(product_id), &device).unwrap().driver;
         let mut joystick = driver.joystick();
         joystick.enable_sensor(Sensor::Gyroscope, true);
         joystick.enable_sensor(Sensor::Accelerometer, true);
         for report in reports {
             device.push(report);
         }
-        driver.update(&device, &mut joystick).unwrap();
+        driver
+            .update(&device, &mut joystick, Duration::ZERO)
+            .unwrap();
         joystick
     }
 
@@ -549,7 +557,7 @@ mod tests {
     fn old_firmware_has_only_the_buttons() {
         let device = FakeDevice::default();
         device.push(&idle(12));
-        let mut driver = start(&info(ULTIMATE_2_WIRELESS), &device).driver;
+        let mut driver = start(&info(ULTIMATE_2_WIRELESS), &device).unwrap().driver;
         assert!(!driver.can_rumble());
         assert_eq!(driver.rumble(1, 1), None);
         assert_eq!(driver.joystick().sensor_rate(Sensor::Gyroscope), None);
@@ -559,7 +567,7 @@ mod tests {
     fn rumble_reports() {
         let device = FakeDevice::default();
         device.push(&idle(34));
-        let mut driver = start(&info(ULTIMATE_2_WIRELESS), &device).driver;
+        let mut driver = start(&info(ULTIMATE_2_WIRELESS), &device).unwrap().driver;
         assert!(driver.can_rumble());
         assert_eq!(driver.rumble(0xffff, 0x80ff), Some(vec![5, 255, 128, 0, 0]));
         assert_eq!(driver.rumble_triggers(1, 1), None);
@@ -569,7 +577,7 @@ mod tests {
         feature.extend([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
         let device = FakeDevice::default();
         device.set_feature(&feature);
-        let start = start(&info(ULTIMATE_3), &device);
+        let start = start(&info(ULTIMATE_3), &device).unwrap();
         assert_eq!(start.serial.as_deref(), Some("11-22-33-44-55-66"));
         let mut driver = start.driver;
         assert_eq!(driver.rumble(0x100, 0x200), Some(vec![5, 1, 2, 0, 0]));
@@ -612,7 +620,7 @@ mod tests {
             let device = FakeDevice::default();
             device.push(&idle(34));
             device.set_feature(&[1; 34]);
-            let mut driver = start(&info(product_id), &device).driver;
+            let mut driver = start(&info(product_id), &device).unwrap().driver;
             let mut joystick = driver.joystick();
             joystick.enable_sensor(Sensor::Gyroscope, true);
             for len in 1..=64 {
@@ -620,7 +628,9 @@ mod tests {
                     device.push(&vec![byte; len]);
                 }
             }
-            driver.update(&device, &mut joystick).unwrap();
+            driver
+                .update(&device, &mut joystick, Duration::ZERO)
+                .unwrap();
         }
     }
 }

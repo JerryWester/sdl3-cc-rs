@@ -64,7 +64,9 @@ impl Shared {
 pub(crate) struct Rumbler(Arc<Shared>);
 
 impl Rumbler {
-    pub fn send(&self, device: &Arc<dyn HidDevice>, data: Vec<u8>) {
+    /// Writes `data` soon, in place of a waiting report with the same first
+    /// `header` bytes.
+    pub fn send(&self, device: &Arc<dyn HidDevice>, data: Vec<u8>, header: usize) {
         let mut state = self.0.lock();
         if state.is_stopping {
             return;
@@ -74,7 +76,7 @@ impl Rumbler {
         let mut waiting = waiting.filter(|request| Arc::ptr_eq(&request.device, device));
         if let Some(request) = waiting.next()
             && request.data.len() == data.len()
-            && request.data.first() == data.first()
+            && request.data.get(..header) == data.get(..header)
         {
             request.data = data;
             return;

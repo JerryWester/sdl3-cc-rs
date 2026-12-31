@@ -15,13 +15,14 @@ is not the original, and SDL's authors have nothing to do with it.
 | --- | --- |
 | Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
 | Linux, browsers | Planned, `Gamepads::new` returns an error |
-| SDL's own drivers for PlayStation, Switch and other controllers | Planned |
+| SDL's own drivers for PS3, Switch and other controllers | Planned |
 
 | Controller | Tested with a real one |
 | --- | --- |
 | 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth |
 | Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
-| Steam Controller of 2026 | No |
+| Steam Controllers of 2015 and 2026 | No |
+| PS4 and PS5 controllers, those of other companies too | No |
 | Other controllers (DirectInput) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
@@ -38,9 +39,15 @@ controller's firmware 1.03 or newer.
 the triggers, and no Share button or paddles. SDL has the same limits unless it
 is told to use another way.
 
-A **Steam Controller** of 2026 works with a cable, over Bluetooth and through its
-dongle. Its touchpads are only buttons so far. Close Steam to use it, or start
-the program from Steam.
+**Steam Controllers** work with a cable, over Bluetooth and through their
+dongles. The right touchpad of the one of 2015 is the right stick, and it can't
+rumble, as in SDL. Otherwise the touchpads are only buttons so far. Close Steam to
+use them, or start the program from Steam.
+
+**PS4 and PS5 controllers** work with a cable and over Bluetooth. The light shows
+which player it is. The touchpad is only a button so far. Over Bluetooth, the
+controller is told to send its motion sensors too. Until it is turned off, other
+programs that don't know this can't read it.
 
 **Other controllers** are read with DirectInput, which has no motion sensors and
 no battery. SDL's 310 mappings tell what their buttons are. A controller that

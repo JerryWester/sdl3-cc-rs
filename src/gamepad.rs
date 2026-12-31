@@ -65,6 +65,17 @@ pub struct Gamepad {
     trigger_rumble: RumbleState,
     /// When the time of all events starts.
     epoch: Instant,
+    /// What the driver says, for controllers with unknown ids.
+    driver_kind: GamepadKind,
+    /// Counts from 0.
+    player: usize,
+}
+
+/// What all gamepads have in common.
+pub(crate) struct Shared<'a> {
+    pub mappings: &'a MappingDb,
+    pub rumbler: Rumbler,
+    pub epoch: Instant,
 }
 
 impl fmt::Debug for Gamepad {
@@ -82,10 +93,9 @@ impl Gamepad {
         id: GamepadId,
         mut info: HidInfo,
         device: Arc<dyn HidDevice>,
-        start: Start,
-        mappings: &MappingDb,
-        rumbler: Rumbler,
-        epoch: Instant,
+        mut start: Start,
+        player: usize,
+        shared: Shared<'_>,
     ) -> Self {
         let (vendor_id, product_id) = (info.vendor_id, info.product_id);
         let ids = (vendor_id, product_id, info.version);
@@ -113,6 +123,9 @@ impl Gamepad {
         if let Some(serial) = start.serial {
             info.serial = serial;
         }
+        if start.driver.is_connected() {
+            start.driver.open(&*device, player);
+        }
         let joystick = start.driver.joystick();
         let axes = joystick.axes().len();
         let mut this = Self {
@@ -125,13 +138,15 @@ impl Gamepad {
             last_axis_bindings: vec![None; axes],
             last_hats: vec![0; joystick.hats().len()],
             joystick,
-            mapping: mappings.get(guid),
+            mapping: shared.mappings.get_for(guid, start.kind),
+            driver_kind: start.kind,
+            player,
             guide_pressed_at: Duration::ZERO,
             is_guide_release_late: false,
-            rumbler,
+            rumbler: shared.rumbler,
             main_rumble: Default::default(),
             trigger_rumble: Default::default(),
-            epoch,
+            epoch: shared.epoch,
         };
         this.set_trigger_rest();
         this
@@ -158,6 +173,7 @@ impl Gamepad {
         let known = models::find(self.info.vendor_id, self.info.product_id);
         match known.map(|(kind, _)| kind) {
             Some(kind) if kind != GamepadKind::Standard => kind,
+            _ if self.driver_kind != GamepadKind::Standard => self.driver_kind,
             // Most likely it is one of these.
             _ if self.guid.is_xinput() => GamepadKind::XboxOne,
             _ => GamepadKind::Standard,
@@ -419,9 +435,19 @@ impl Gamepad {
             Motors::Main => self.driver.rumble(a, b),
             Motors::Triggers => self.driver.rumble_triggers(a, b),
         };
+        let report = report.ok_or(Error::Unsupported)?;
+        self.send_reports();
         self.rumbler
-            .send(&self.device, report.ok_or(Error::Unsupported)?);
+            .send(&self.device, report, self.driver.report_header_length());
         Ok(())
+    }
+
+    /// Sends what the driver has waiting.
+    fn send_reports(&mut self) {
+        let header = self.driver.report_header_length();
+        for report in self.driver.take_reports() {
+            self.rumbler.send(&self.device, report, header);
+        }
     }
 
     /// `SDL_RumbleJoystick`.
@@ -486,8 +512,8 @@ impl Gamepad {
 
     /// Reads the controller. An error means that it is gone.
     pub(crate) fn update(&mut self, now: Duration, events: &mut Events) -> io::Result<()> {
-        self.driver.maintain(&*self.device, now);
-        let result = self.driver.update(&*self.device, &mut self.joystick);
+        let result = self.driver.update(&*self.device, &mut self.joystick, now);
+        self.send_reports();
         self.handle_changes(now, events);
         result?;
         if self.is_guide_release_late && now >= self.guide_pressed_at + MIN_GUIDE {
@@ -504,16 +530,38 @@ impl Gamepad {
     }
 
     /// Reads a dongle that has no controller.
-    pub(crate) fn wait(&mut self) -> io::Result<()> {
-        self.driver.update(&*self.device, &mut self.joystick)
+    pub(crate) fn wait(&mut self, now: Duration) -> io::Result<()> {
+        let result = self.driver.update(&*self.device, &mut self.joystick, now);
+        self.joystick.take_changes();
+        self.send_reports();
+        result
+    }
+
+    /// The first free number, for the lights that tell players apart.
+    pub(crate) fn player(&self) -> usize {
+        self.player
+    }
+
+    /// Stops everything that this has started.
+    pub(crate) fn close(&mut self) {
+        self.stop_rumble();
+        self.driver.close(&*self.device);
     }
 
     /// Starts anew, for another controller at the same dongle.
-    pub(crate) fn renew(&mut self, id: GamepadId, mappings: &MappingDb, accepts_input: bool) {
+    pub(crate) fn renew(
+        &mut self,
+        id: GamepadId,
+        player: usize,
+        mappings: &MappingDb,
+        accepts_input: bool,
+    ) {
         self.id = id;
+        self.player = player;
+        self.driver.open(&*self.device, player);
         self.joystick = self.driver.joystick();
         self.joystick.accepts_input = accepts_input;
-        self.mapping = mappings.get(self.guid);
+        self.mapping = mappings.get_for(self.guid, self.driver_kind);
         self.last_axis_bindings.fill(None);
         self.last_hats.fill(0);
         self.is_guide_release_late = false;
@@ -538,7 +586,7 @@ impl Gamepad {
         now: Duration,
         events: &mut Events,
     ) -> bool {
-        let mapping = mappings.get(self.guid);
+        let mapping = mappings.get_for(self.guid, self.driver_kind);
         if mapping == self.mapping {
             return false;
         }

@@ -542,3 +542,79 @@ fn a_dongle_comes_without_a_controller() {
     gamepads.update_at(ms(3005));
     assert_eq!(events(&mut gamepads), [EventKind::Removed]);
 }
+
+#[test]
+fn a_cable_is_better_than_bluetooth() {
+    let system = Arc::new(FakeSystem::default());
+    let dualsense = |path: &str, bus| HidInfo {
+        path: path.to_owned(),
+        vendor_id: VENDOR_SONY,
+        product_id: DS5,
+        serial: "A1B2C3D4E5F6".to_owned(),
+        bus,
+        ..Default::default()
+    };
+    let bluetooth = Arc::new(FakeDevice::default());
+    system.plug(dualsense("bluetooth", Bus::Bluetooth), &bluetooth);
+    let mut gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    let path = |gamepads: &Gamepads| -> Vec<String> {
+        gamepads
+            .iter()
+            .map(|gamepad| gamepad.path().to_owned())
+            .collect()
+    };
+    assert_eq!(path(&gamepads), ["bluetooth"]);
+    assert_eq!(events(&mut gamepads), [EventKind::Added]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "DualSense Wireless Controller");
+    assert_eq!(gamepad.kind(), GamepadKind::Ps5);
+    assert!(gamepad.has_button(Button::Touchpad));
+
+    let usb = Arc::new(FakeDevice::default());
+    system.plug(dualsense("usb", Bus::Usb), &usb);
+    gamepads.update_at(ms(1));
+    gamepads.update_at(ms(2));
+    assert_eq!(path(&gamepads), ["usb"]);
+    let expected = [EventKind::Added, EventKind::Removed];
+    assert_eq!(events(&mut gamepads), expected);
+
+    system.unplug("usb");
+    gamepads.update_at(ms(3));
+    gamepads.update_at(ms(4));
+    assert_eq!(path(&gamepads), ["bluetooth"]);
+    let expected = [EventKind::Removed, EventKind::Added];
+    assert_eq!(events(&mut gamepads), expected);
+}
+
+#[test]
+fn windows_reads_what_the_drivers_cannot() {
+    // It could be for a PlayStation, but says that it isn't.
+    let hid = HidInfo {
+        path: "hid".to_owned(),
+        vendor_id: 0x0f0d,
+        product_id: 0xfffe,
+        ..Default::default()
+    };
+    let other = HidInfo {
+        path: "directinput".to_owned(),
+        source: Source::DirectInput,
+        ..hid.clone()
+    };
+    let system = Arc::new(FakeSystem::default());
+    let device = Arc::new(FakeDevice::default());
+    device.set_feature(&[0, 6, 13, 1, 1]);
+    // The order must not matter.
+    system.plug(other, &device);
+    system.plug(hid, &Arc::new(FakeDevice::default()));
+    let mut gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    let path = |gamepads: &Gamepads| gamepads.iter().map(|g| g.path().to_owned()).next();
+    assert_eq!(path(&gamepads).as_deref(), Some("directinput"));
+    assert_eq!(gamepads.iter().count(), 1);
+
+    // It isn't asked again when something else changes.
+    let opened = system.opened.load(Ordering::Relaxed);
+    system.plug(info("one"), &self::device());
+    gamepads.update_at(ms(1));
+    assert_eq!(gamepads.iter().count(), 2);
+    assert_eq!(system.opened.load(Ordering::Relaxed), opened + 1);
+}
