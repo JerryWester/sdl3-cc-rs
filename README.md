@@ -20,7 +20,7 @@ is not the original, and SDL's authors have nothing to do with it.
 | Controller | Tested with a real one |
 | --- | --- |
 | 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth (Home button not checked) |
-| Xbox controllers (XInput) | Partly, with an 8BitDo Ultimate 2 in Xbox mode: sticks, triggers, Back and Start |
+| Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
 Buttons (those on the back too), sticks, triggers, rumble, gyroscope,
