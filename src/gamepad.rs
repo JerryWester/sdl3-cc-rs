@@ -160,6 +160,9 @@ impl Gamepad {
         if start.guid_type != 0 {
             guid = guid.with_type(start.guid_type);
         }
+        if let Some(version) = start.guid_version {
+            guid = guid.with_version(version);
+        }
         if let Some(serial) = start.serial {
             info.serial = serial;
         }

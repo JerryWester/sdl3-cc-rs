@@ -114,3 +114,39 @@ pub const SHIELD_CONTROLLER_V104: u16 = 0x7214;
 pub const HORI_STEAM: u16 = 0x01ab;
 pub const HORI_STEAM_BLUETOOTH: u16 = 0x0196;
 pub const STEAM_DECK: u16 = 0x1205;
+
+/// One slot each of adapters for GameCube controllers, in their mode for PCs.
+pub const GAMECUBE_ADAPTERS: [(u16, u16); 3] =
+    [(0x0079, 0x1843), (0x0079, 0x1844), (0x0079, 0x1846)];
+
+pub const VENDOR_FLYDIGI_V1: u16 = 0x04b4;
+pub const FLYDIGI_APEX_5: (u16, u16) = (0x37d7, 0x2501);
+pub const FLYDIGI_APEX_6: (u16, u16) = (0x37d7, 0x2502);
+pub const FLYDIGI_VADER_5: (u16, u16) = (0x37d7, 0x2401);
+pub const FLYDIGI_CONTROLLERS: [(u16, u16); 4] = [
+    (VENDOR_FLYDIGI_V1, 0x2412),
+    FLYDIGI_APEX_5,
+    FLYDIGI_APEX_6,
+    FLYDIGI_VADER_5,
+];
+
+pub const PROGCC: (u16, u16) = (0x2e8a, 0x10df);
+pub const GC_ULTIMATE: (u16, u16) = (0x2e8a, 0x10dd);
+pub const BONZIRI_FIREBIRD: (u16, u16) = (0x2e8a, 0x10e0);
+pub const PS4_FIREBIRD: (u16, u16) = (0x2e8a, 0x10e5);
+pub const VOID_GENESIS: (u16, u16) = (0x38d2, 0x1014);
+pub const SINPUT_CONTROLLERS: [(u16, u16); 6] = [
+    (0x2e8a, 0x10c6),
+    PROGCC,
+    GC_ULTIMATE,
+    BONZIRI_FIREBIRD,
+    PS4_FIREBIRD,
+    VOID_GENESIS,
+];
+
+pub const VENDOR_ZUIKI: u16 = 0x33dd;
+pub const ZUIKI_MASCON_PRO: u16 = 0x0006;
+pub const ZUIKI_EVOTOP_BT: u16 = 0x0017;
+pub const ZUIKI_EVOTOP_UWB: u16 = 0x001c;
+pub const ZUIKI_EVOTOP: u16 = 0x001d;
+pub const ZUIKI_EVOTOP_AXIS: u16 = 0x0020;

@@ -3,7 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use super::{Driver, Start, hat_from_clock, remap, send_buttons};
+use super::{Driver, Start, from_byte, hat_from_clock, remap, send_buttons, send_sticks};
 use crate::hid::{HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::Joystick;
@@ -33,20 +33,11 @@ pub(super) fn start(_: &HidInfo, _: &dyn HidDevice) -> Option<Start> {
         kind: None,
         ids: None,
         guid_type: 0,
+        guid_version: None,
     })
 }
 
 struct Luna;
-
-fn send_sticks(joystick: &mut Joystick, values: [u8; 4]) {
-    for (axis, value) in values.into_iter().enumerate() {
-        let value = match value {
-            0x7f => 0,
-            value => (i32::from(value) * 257 - 32768) as i16,
-        };
-        joystick.send_axis(axis, value);
-    }
-}
 
 fn handle_usb(joystick: &mut Joystick, data: &[u8]) {
     const BUTTONS: [(usize, u8, usize); 12] = [
@@ -67,7 +58,7 @@ fn handle_usb(joystick: &mut Joystick, data: &[u8]) {
     joystick.send_hat(0, hat_from_clock(data[3] & 0x0f));
     send_sticks(joystick, [data[4], data[5], data[6], data[7]]);
     for (axis, value) in [(4, data[8]), (5, data[9])] {
-        joystick.send_axis(axis, (i32::from(value) * 257 - 32768) as i16);
+        joystick.send_axis(axis, from_byte(value));
     }
 }
 

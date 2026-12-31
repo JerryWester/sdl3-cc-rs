@@ -77,6 +77,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         kind: Some(GamepadKind::Ps3),
         ids: None,
         guid_type: 0,
+        guid_version: None,
     })
 }
 

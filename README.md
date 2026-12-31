@@ -15,7 +15,7 @@ is not the original, and SDL's authors have nothing to do with it.
 | --- | --- |
 | Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
 | Linux, browsers | Planned, `Gamepads::new` returns an error |
-| SDL's other drivers, such as those for the Switch 2 and the Wii | Planned |
+| SDL's other drivers, such as those for the Switch 2, the Wii and Nintendo's own GameCube adapter | Planned |
 
 | Controller | Tested with a real one |
 | --- | --- |
@@ -26,6 +26,10 @@ is not the original, and SDL's authors have nothing to do with it.
 | PS3 controllers of other companies | No |
 | The Steam Deck's built-in controls | No |
 | Amazon Luna, Google Stadia, NVIDIA SHIELD and Hori's HORIPAD for Steam | No |
+| Flydigi's Apex and Vader controllers | No |
+| Controllers with the SInput protocol, such as the ProGCC | No |
+| ZUIKI's MASCON PRO and EVOTOP | No |
+| GameCube controllers at an adapter in PC mode | No |
 | Switch controllers, Joy-Cons, and Nintendo's NES, SNES, N64 and Genesis controllers | No |
 | Other controllers (DirectInput) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
@@ -53,10 +57,14 @@ which player it is. The touchpad is only a button so far. Over Bluetooth, the
 controller is told to send its motion sensors too. Until it is turned off, other
 programs that don't know this can't read it.
 
-**Switch controllers** work with a cable and over Bluetooth. A left and a
-right Joy-Con are one gamepad together, and a single one is a small gamepad,
-held sideways. `Gamepads::set_joycon_pairs` turns pairs off. Over Bluetooth, the battery is only known once a program
-has turned on a motion sensor, except for Joy-Cons.
+**Switch controllers** work with a cable and over Bluetooth. A left and a right
+Joy-Con are one gamepad together, and a single one is a small gamepad, held
+sideways. `Gamepads::set_joycon_pairs` turns pairs off. Over Bluetooth, the
+battery is only known once a program has turned on a motion sensor, except for
+Joy-Cons.
+
+**Flydigi's Apex 5, Apex 6 and Vader 5 Pro** need "Allow third-party apps to take
+over mappings" in Flydigi's Space Station, if that is running.
 
 **Other controllers** are read with DirectInput, which has no motion sensors and
 no battery. SDL's 310 mappings tell what their buttons are. A controller that

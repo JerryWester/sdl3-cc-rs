@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::ids::VENDOR_VALVE;
+use crate::ids::{FLYDIGI_CONTROLLERS, VENDOR_VALVE};
 
 #[cfg(windows)]
 mod directinput;
@@ -104,14 +104,19 @@ pub(crate) fn system_backend() -> crate::Result<Box<dyn HidBackend>> {
 /// Whether SDL would look at a device with this usage at all
 /// (`SDL_HIDAPI_ShouldIgnoreDevice`). A usage page of 0 is an unknown one.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn is_controller_usage(vendor_id: u16, usage_page: u16, usage: u16) -> bool {
+pub(crate) fn is_controller_usage(id: (u16, u16), usage_page: u16, usage: u16) -> bool {
     const GENERIC_DESKTOP: u16 = 0x01;
     const MOUSE: u16 = 0x02;
     const JOYSTICK: u16 = 0x04;
     const GAMEPAD: u16 = 0x05;
     const MULTI_AXIS_CONTROLLER: u16 = 0x08;
     const KEYBOARD: u16 = 0x06;
-    if vendor_id == VENDOR_VALVE {
+    const FLYDIGI: u16 = 0xffa0;
+    if FLYDIGI_CONTROLLERS.contains(&id) && usage_page != 0 {
+        // What they have for other programs lacks some of the buttons.
+        return usage_page == FLYDIGI;
+    }
+    if id.0 == VENDOR_VALVE {
         // The controller's own reports have a usage of Valve's.
         return usage_page != GENERIC_DESKTOP || !matches!(usage, MOUSE | KEYBOARD);
     }
@@ -126,16 +131,19 @@ mod tests {
 
     #[test]
     fn keyboards_and_mice_are_no_controllers() {
-        let is_controller_usage = |page, usage| super::is_controller_usage(1, page, usage);
+        let is_controller_usage = |page, usage| super::is_controller_usage((1, 1), page, usage);
         assert!(is_controller_usage(1, 5));
         assert!(is_controller_usage(1, 4));
         assert!(is_controller_usage(0, 0));
         assert!(!is_controller_usage(1, 6));
         assert!(!is_controller_usage(1, 2));
         assert!(!is_controller_usage(0xff00, 5));
-        assert!(super::is_controller_usage(VENDOR_VALVE, 0xff00, 1));
-        assert!(!super::is_controller_usage(VENDOR_VALVE, 1, 2));
-        assert!(!super::is_controller_usage(VENDOR_VALVE, 1, 6));
+        assert!(super::is_controller_usage((VENDOR_VALVE, 1), 0xff00, 1));
+        assert!(!super::is_controller_usage((VENDOR_VALVE, 1), 1, 2));
+        assert!(!super::is_controller_usage((VENDOR_VALVE, 1), 1, 6));
+        let flydigi = FLYDIGI_CONTROLLERS[0];
+        assert!(super::is_controller_usage(flydigi, 0xffa0, 1));
+        assert!(!super::is_controller_usage(flydigi, 1, 5));
     }
 }
 

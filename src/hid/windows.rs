@@ -677,7 +677,7 @@ fn describe(path: String) -> Option<HidInfo> {
     }
     let (usage_page, usage) =
         capabilities(&file).map_or((0, 0), |caps| (caps.UsagePage, caps.Usage));
-    if !is_controller_usage(vendor_id, usage_page, usage) {
+    if !is_controller_usage((vendor_id, product_id), usage_page, usage) {
         log::trace!("skipped {path}, it has the usage {usage_page:#x}/{usage:#x}");
         return None;
     }

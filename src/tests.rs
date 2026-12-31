@@ -622,3 +622,77 @@ fn windows_reads_what_the_drivers_cannot() {
     assert_eq!(gamepads.iter().count(), 2);
     assert_eq!(system.opened.load(Ordering::Relaxed), opened + 1);
 }
+
+/// One controller of a model whose mapping its driver has a part in.
+fn single(ids: (u16, u16), device: &Arc<FakeDevice>) -> Gamepads {
+    let system = Arc::new(FakeSystem::default());
+    let mut info = info("one");
+    (info.vendor_id, info.product_id) = ids;
+    system.plug(info, device);
+    Gamepads::with_backend(Box::new(system))
+}
+
+#[test]
+fn a_gamecube_controller_has_its_own_mapping() {
+    let device = Arc::new(FakeDevice::default());
+    let rest = [0, 0, 128, 127, 127, 128, 40, 40, 0];
+    device.push(&rest);
+    device.push(&rest);
+    let mut gamepads = single(GAMECUBE_ADAPTERS[0], &device);
+    gamepads.update_at(ms(1));
+    // X, L pressed all the way, and the stick up, which is 0 here.
+    device.push(&[0x11, 0, 128, 0, 127, 128, 216, 40, 0]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.kind(), GamepadKind::GameCube);
+    assert!(gamepad.is_pressed(Button::East) && gamepad.is_pressed(Button::Misc3));
+    assert_eq!(gamepad.label(Button::East), Some(ButtonLabel::X));
+    assert_eq!(gamepad.axis(Axis::LeftY), -32768);
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 0);
+}
+
+#[test]
+fn an_sinput_controller_says_what_its_buttons_are() {
+    let device = Arc::new(FakeDevice::default());
+    device.answer(|report| match report[..2] {
+        [3, 2] => {
+            let mut reply = vec![0; 64];
+            reply[..5].copy_from_slice(&[2, 2, 0, 0, 0x10]);
+            // PlayStation labels, one stick and only Guide next to Start.
+            reply[7] = 0x80;
+            reply[16] = 0x04;
+            vec![reply]
+        }
+        _ => vec![],
+    });
+    let mut gamepads = single(PROGCC, &device);
+    let mut state = [0; 64];
+    state[0] = 1;
+    state[5] = 0x04;
+    device.push(&state);
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.is_pressed(Button::Guide));
+    assert!(gamepad.has_axis(Axis::LeftX) && !gamepad.has_axis(Axis::RightX));
+    assert!(gamepad.has_button(Button::Back) && !gamepad.has_button(Button::Misc1));
+    assert_eq!(gamepad.label(Button::South), Some(ButtonLabel::Cross));
+}
+
+#[test]
+fn a_flydigi_controller_has_the_buttons_of_its_model() {
+    let device = Arc::new(FakeDevice::default());
+    device.answer(|report| {
+        let mut reply = vec![0; 32];
+        reply[..3].copy_from_slice(&[0x5a, 0xa5, report[3]]);
+        // An Apex 5 that programs may have.
+        (reply[5], reply[15], reply[16]) = (128, 0x70, 0x31);
+        (reply[6], reply[9]) = (1, 1);
+        vec![reply]
+    });
+    let gamepads = single(FLYDIGI_APEX_5, &device);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "Flydigi Apex 5");
+    assert!(gamepad.has_button(Button::LeftPaddle2) && gamepad.has_button(Button::Misc3));
+    assert!(!gamepad.has_button(Button::Misc4));
+}

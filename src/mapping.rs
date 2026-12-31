@@ -4,6 +4,7 @@
 //! field says which gamepad part a joystick part is: `b` for a button, `a` for
 //! an axis and `h` for a hat's direction.
 
+use crate::drivers::sinput;
 use crate::ids::*;
 use crate::models;
 use crate::types::{Axis, Button, FaceStyle, GamepadKind};
@@ -133,6 +134,11 @@ const XINPUT: &str = "a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpu
     guide:b10,leftshoulder:b4,leftstick:b8,lefttrigger:a2,leftx:a0,lefty:a1,\
     rightshoulder:b5,rightstick:b9,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,";
 
+/// The parts of a GameCube controller at an adapter.
+const GAMECUBE: &str = "a:b0,b:b2,dpdown:b6,dpleft:b4,dpright:b5,dpup:b7,lefttrigger:a4,\
+    leftx:a0,lefty:a1~,rightshoulder:b9,righttrigger:a5,rightx:a2,righty:a3~,start:b8,x:b1,y:b3,\
+    misc3:b11,misc4:b10,hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,";
+
 /// How one controller's parts are named.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mapping {
@@ -190,6 +196,13 @@ impl Mapping {
             && let Some(fields) = nintendo_fields(guid.driver_type())
         {
             return Self::new("*", fields, guid);
+        }
+        if GAMECUBE_ADAPTERS.contains(&id) {
+            return Self::new("*", GAMECUBE, guid);
+        }
+        if SINPUT_CONTROLLERS.contains(&id) {
+            let fields = sinput::mapping_fields(guid.version(), guid.driver_type());
+            return Self::new("*", &fields, guid);
         }
         let known = models::find(id.0, id.1).map(|(kind, _)| kind);
         let kind = kind.or(known).unwrap_or(GamepadKind::Standard);
@@ -249,6 +262,7 @@ impl Mapping {
                 "misc1:b11,touchpad:b12,misc2:b13,misc3:b14,"
             }
             (VENDOR_NVIDIA, SHIELD_CONTROLLER_V104) => "misc1:b11,",
+            _ if FLYDIGI_CONTROLLERS.contains(&id) => flydigi_fields(guid.driver_type()),
             (VENDOR_SONY, DS5_EDGE) => {
                 "touchpad:b11,misc1:b12,paddle1:b16,paddle2:b15,paddle3:b14,paddle4:b13,"
             }
@@ -269,6 +283,21 @@ impl Mapping {
              {others}"
         );
         Self::new("*", &fields, guid)
+    }
+}
+
+/// The buttons of Flydigi's controllers that others don't have. `model` is
+/// `flydigi::Model`.
+fn flydigi_fields(model: u8) -> &'static str {
+    match model {
+        // Vader 5 Pro.
+        21.. => {
+            "paddle1:b11,paddle2:b12,paddle3:b13,paddle4:b14,misc2:b15,misc3:b16,misc4:b17,\
+             misc5:b18,misc6:b19,"
+        }
+        // The other Vaders, Apex 5 and 6.
+        16.. | 4 | 5 => "paddle1:b11,paddle2:b12,paddle3:b13,paddle4:b14,misc2:b15,misc3:b16,",
+        _ => "paddle1:b11,paddle2:b12,paddle3:b13,paddle4:b14,",
     }
 }
 

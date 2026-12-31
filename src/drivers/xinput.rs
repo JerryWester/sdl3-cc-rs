@@ -42,12 +42,13 @@ pub(super) fn start(_: &HidInfo, _: &dyn HidDevice) -> Option<Start> {
         kind: None,
         ids: None,
         guid_type: 0,
+        guid_version: None,
     })
 }
 
 impl Driver for XInputDriver {
     fn joystick(&self) -> Joystick {
-        Joystick::with_rest([0, 0, i16::MIN, 0, 0, i16::MIN], BUTTONS.len())
+        Joystick::with_rest(&[0, 0, i16::MIN, 0, 0, i16::MIN], BUTTONS.len())
     }
 
     fn update(

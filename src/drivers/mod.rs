@@ -11,11 +11,14 @@ use crate::models;
 use crate::types::{Battery, GamepadKind};
 
 mod eightbitdo;
+mod flydigi;
+mod gamecube;
 pub(crate) mod generic;
 mod luna;
 mod playstation;
 mod ps3;
 mod shield;
+pub(crate) mod sinput;
 mod stadia;
 mod steam;
 mod steam_deck;
@@ -23,6 +26,7 @@ mod steam_hori;
 mod steam_triton;
 pub(crate) mod switch;
 pub(crate) mod xinput;
+mod zuiki;
 
 /// What reads one open controller.
 pub(crate) trait Driver: Send {
@@ -134,13 +138,16 @@ pub(crate) struct Start {
     pub ids: Option<(u16, u16)>,
     /// What the driver found out for the id, see `Guid::with_type`.
     pub guid_type: u8,
+    /// Takes the place of the version in the id.
+    pub guid_version: Option<u16>,
 }
 
 type IsSupportedFn = fn(&HidInfo) -> bool;
 /// `None` if the device turns out to be something else.
 type StartFn = fn(&HidInfo, &dyn HidDevice) -> Option<Start>;
 
-const DRIVERS: [(IsSupportedFn, StartFn); 11] = [
+const DRIVERS: [(IsSupportedFn, StartFn); 15] = [
+    (gamecube::is_supported, gamecube::start),
     (luna::is_supported, luna::start),
     (shield::is_supported, shield::start),
     (ps3::is_supported, ps3::start),
@@ -152,6 +159,9 @@ const DRIVERS: [(IsSupportedFn, StartFn); 11] = [
     (steam_triton::is_supported, steam_triton::start),
     (switch::is_supported, switch::start),
     (eightbitdo::is_supported, eightbitdo::start),
+    (flydigi::is_supported, flydigi::start),
+    (sinput::is_supported, sinput::start),
+    (zuiki::is_supported, zuiki::start),
 ];
 
 /// Whether one of the drivers may know this controller.
@@ -214,6 +224,23 @@ fn send_buttons(joystick: &mut Joystick, data: &[u8], buttons: &[(usize, u8, usi
     for &(byte, mask, button) in buttons {
         joystick.send_button(button, data[byte] & mask != 0);
     }
+}
+
+/// Sends the four sticks' axes, which have one byte each.
+fn send_sticks(joystick: &mut Joystick, values: [u8; 4]) {
+    for (axis, value) in values.into_iter().enumerate() {
+        let value = if value == 0x7f { 0 } else { from_byte(value) };
+        joystick.send_axis(axis, value);
+    }
+}
+
+/// Stretches a byte to the range of an axis.
+fn from_byte(value: u8) -> i16 {
+    (i32::from(value) * 257 - 32768) as i16
+}
+
+fn read_i16(data: &[u8], at: usize) -> i16 {
+    i16::from_le_bytes([data[at], data[at + 1]])
 }
 
 /// `HIDAPI_RemapVal`.

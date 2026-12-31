@@ -33,6 +33,7 @@ pub(super) fn start(_: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         kind: None,
         ids: None,
         guid_type: 0,
+        guid_version: None,
     })
 }
 

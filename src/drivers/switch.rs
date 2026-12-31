@@ -354,6 +354,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
             kind: is_gamecube.then_some(GamepadKind::GameCube),
             ids: None,
             guid_type: 0,
+            guid_version: None,
         });
     }
 
@@ -403,6 +404,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         kind: model.kind(),
         ids: product_id.map(|product_id| (VENDOR_NINTENDO, product_id)),
         guid_type: model as u8,
+        guid_version: None,
     })
 }
 

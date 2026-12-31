@@ -176,6 +176,7 @@ impl Gamepad {
             kind: Some(GamepadKind::JoyConPair),
             ids: None,
             guid_type: 0,
+            guid_version: None,
         };
         Self::new(id, info, Arc::new(NoDevice), start, player, shared)
     }

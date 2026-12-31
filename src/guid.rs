@@ -101,9 +101,18 @@ impl Guid {
         self.with_crc(crc16(0, name.as_bytes()))
     }
 
-    pub(crate) fn without_version(mut self) -> Self {
-        self.set(6, 0);
+    /// The version, in which some drivers say more about the controller.
+    pub(crate) fn version(&self) -> u16 {
+        if self.has_ids() { self.get(6) } else { 0 }
+    }
+
+    pub(crate) fn with_version(mut self, version: u16) -> Self {
+        self.set(6, version);
         self
+    }
+
+    pub(crate) fn without_version(self) -> Self {
+        self.with_version(0)
     }
 
     /// Adds what kind of device the driver says that this is.

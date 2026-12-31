@@ -102,12 +102,12 @@ impl Joystick {
     /// Makes a joystick with the six axes of a gamepad at rest, the triggers
     /// at the end, and one hat.
     pub(crate) fn new_gamepad(buttons: usize) -> Self {
-        Self::with_rest([0, 0, 0, 0, i16::MIN, i16::MIN], buttons)
+        Self::with_rest(&[0, 0, 0, 0, i16::MIN, i16::MIN], buttons)
     }
 
     /// Makes a joystick whose axes have these values at rest, with one hat.
-    pub(crate) fn with_rest(axes: [i16; 6], buttons: usize) -> Self {
-        let axis = |rest| AxisState {
+    pub(crate) fn with_rest(axes: &[i16], buttons: usize) -> Self {
+        let axis = |&rest| AxisState {
             value: rest,
             zero: rest,
             initial_value: rest,
@@ -115,7 +115,7 @@ impl Joystick {
             ..Default::default()
         };
         Self {
-            axes: axes.map(axis).to_vec(),
+            axes: axes.iter().map(axis).collect(),
             buttons: vec![false; buttons],
             hats: vec![hat::CENTERED],
             accepts_input: true,
@@ -125,9 +125,8 @@ impl Joystick {
 
     /// Adds axes that are at the least value at rest, as triggers are.
     pub(crate) fn add_axes_at_min(&mut self, count: usize) {
-        let mut others = Self::with_rest([i16::MIN; 6], 0).axes;
-        others.truncate(1);
-        self.axes.extend(others.repeat(count));
+        let others = Self::with_rest(&vec![i16::MIN; count], 0);
+        self.axes.extend(others.axes);
     }
 
     /// Makes a joystick with any number of parts. The first value of an axis is
