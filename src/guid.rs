@@ -21,7 +21,7 @@ impl Guid {
     /// The driver that the id is from: `x` for XInput.
     pub(crate) const DRIVER_XINPUT: u8 = b'x';
 
-    /// `SDL_CreateJoystickGUID`, for devices that have a vendor id.
+    /// `SDL_CreateJoystickGUID`.
     pub(crate) fn new(
         bus: Bus,
         (vendor_id, product_id, version): (u16, u16, u16),
@@ -40,10 +40,17 @@ impl Guid {
         let mut guid = Self::default();
         guid.set(0, bus);
         guid.set(1, crc);
-        guid.set(2, vendor_id);
-        guid.set(4, product_id);
-        guid.set(6, version);
-        guid.0[14] = driver;
+        if vendor_id != 0 {
+            guid.set(2, vendor_id);
+            guid.set(4, product_id);
+            guid.set(6, version);
+        } else {
+            // The start of the name, always with a zero behind it.
+            let space = if driver == 0 { 11 } else { 9 };
+            let name = &product.as_bytes()[..product.len().min(space)];
+            guid.0[4..][..name.len()].copy_from_slice(name);
+        }
+        guid.0[14] = driver.max(guid.0[14]);
         guid
     }
 
@@ -99,10 +106,9 @@ impl Guid {
         self
     }
 
-    /// Marks this as from XInput, for one of its kinds of devices.
-    pub(crate) fn with_xinput(mut self, subtype: u8) -> Self {
-        self.0[14] = Self::DRIVER_XINPUT;
-        self.0[15] = subtype;
+    /// Adds what kind of device the driver says that this is.
+    pub(crate) fn with_type(mut self, kind: u8) -> Self {
+        self.0[15] = kind;
         self
     }
 
@@ -168,6 +174,8 @@ mod tests {
         let split = Guid::new(Bus::Bluetooth, (1, 2, 3), "123", "56789", b'h');
         assert_eq!(split.crc(), crc16(0, b"123 56789"));
         assert_eq!(split.0[0], 5);
+        let named = Guid::new(Bus::Bluetooth, (0, 0, 0), "", "A long name of a pad", 0);
+        assert_eq!(&named.0[4..], b"A long name\0");
         assert!("03".parse::<Guid>().is_err());
         assert!("é3000000c82d0000126000001401680".parse::<Guid>().is_err());
     }

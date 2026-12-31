@@ -26,8 +26,9 @@ use windows_sys::Win32::System::IO::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::core::GUID;
 
+use super::directinput::{DirectInput, DirectInputDevice};
 use super::xinput::{self, XInput, XInputDevice};
-use super::{Bus, HidBackend, HidDevice, HidInfo, is_controller_usage};
+use super::{Bus, HidBackend, HidDevice, HidInfo, Source, is_controller_usage};
 
 /// `IOCTL_HID_GET_FEATURE` of hidclass.h, which windows-sys lacks.
 const IOCTL_HID_GET_FEATURE: u32 = 0x000b_0192;
@@ -522,6 +523,7 @@ impl Drop for Notification {
 pub(super) struct WindowsHid {
     changes: Arc<Changes>,
     xinput: Option<Arc<XInput>>,
+    directinput: Option<Arc<DirectInput>>,
     _notification: Notification,
 }
 
@@ -532,6 +534,7 @@ impl WindowsHid {
             _notification: Notification::new(changes.clone())?,
             changes,
             xinput: XInput::load().map(Arc::new),
+            directinput: DirectInput::load().map(Arc::new),
         })
     }
 }
@@ -539,9 +542,15 @@ impl WindowsHid {
 impl HidBackend for WindowsHid {
     fn enumerate(&self) -> io::Result<Vec<HidInfo>> {
         let list = interface_list()?;
-        let hid = strings(&list).filter_map(describe);
-        let xinput = self.xinput.iter().flat_map(|xinput| xinput.enumerate());
-        Ok(hid.chain(xinput).collect())
+        let mut found: Vec<_> = strings(&list).filter_map(describe).collect();
+        if let Some(directinput) = &self.directinput {
+            let others = directinput.enumerate(&found, self.xinput.is_some());
+            found.extend(others);
+        }
+        if let Some(xinput) = &self.xinput {
+            found.extend(xinput.enumerate());
+        }
+        Ok(found)
     }
 
     fn open(&self, path: &str) -> io::Result<Arc<dyn HidDevice>> {
@@ -549,6 +558,12 @@ impl HidBackend for WindowsHid {
             && let Some(user) = xinput::user_of_path(path)
         {
             return Ok(Arc::new(XInputDevice::new(xinput.clone(), user)));
+        }
+        if let Some(directinput) = &self.directinput
+            && let Some(instance) = directinput.instance_of_path(path)
+        {
+            let device = DirectInputDevice::open(directinput.clone(), &instance)?;
+            return Ok(Arc::new(device));
         }
         Ok(Arc::new(WindowsDevice::open(path)?))
     }
@@ -618,7 +633,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 /// The text before the first zero.
-fn from_wide(s: &[u16]) -> String {
+pub(super) fn from_wide(s: &[u16]) -> String {
     let len = s.iter().position(|&c| c == 0).unwrap_or(s.len());
     String::from_utf16_lossy(&s[..len])
 }
@@ -665,7 +680,7 @@ fn describe(path: String) -> Option<HidInfo> {
         manufacturer: hid_string(&file, bus, HidD_GetManufacturerString),
         product: hid_string(&file, bus, HidD_GetProductString),
         bus,
-        xinput: None,
+        source: Source::Hid,
     };
     match parent {
         Some(node) if bus == Bus::Usb => complete_usb(&mut info, node),

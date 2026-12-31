@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(windows)]
+mod directinput;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 mod xinput;
@@ -22,6 +24,20 @@ pub enum Bus {
     Bluetooth,
 }
 
+/// What reads a device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Source {
+    /// This crate, which gets the device's own reports.
+    #[default]
+    Hid,
+    /// XInput. This has the kind of device, one of `XINPUT_DEVSUBTYPE_*`. The
+    /// reports are those of `drivers::xinput`.
+    XInput(u8),
+    /// DirectInput. The reports are those of `drivers::generic`.
+    DirectInput,
+}
+
 /// What enumeration tells about a HID device.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HidInfo {
@@ -34,9 +50,7 @@ pub(crate) struct HidInfo {
     pub manufacturer: String,
     pub product: String,
     pub bus: Bus,
-    /// For a controller that XInput reads: the kind of device, one of
-    /// `XINPUT_DEVSUBTYPE_*`. Its reports are those of `drivers::xinput`.
-    pub xinput: Option<u8>,
+    pub source: Source,
 }
 
 /// The largest report of any supported controller, `USB_PACKET_LENGTH`.

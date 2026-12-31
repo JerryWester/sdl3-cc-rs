@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::hid::Source;
 use crate::hid::fake::{FakeDevice, FakeSystem};
 use crate::ids::*;
 
@@ -315,7 +316,7 @@ fn xinput_info(product_id: u16) -> HidInfo {
         product_id,
         version: 0x0114,
         product: "XInput Controller #1".to_owned(),
-        xinput: Some(1),
+        source: Source::XInput(1),
         ..Default::default()
     }
 }
@@ -402,4 +403,78 @@ fn xinput_can_have_another_mapping() {
     let gamepad = gamepads.iter().next().unwrap();
     assert_eq!(gamepad.name(), "Pad");
     assert!(!gamepad.has_button(Button::West));
+}
+
+fn generic(product_id: u16) -> (Arc<FakeDevice>, Gamepads) {
+    let (system, device) = (
+        Arc::new(FakeSystem::default()),
+        Arc::new(FakeDevice::default()),
+    );
+    // Six axes, 13 buttons, a hat, and rumble.
+    device.set_feature(&[0, 6, 13, 1, 1]);
+    let info = HidInfo {
+        path: "DirectInput#one".to_owned(),
+        vendor_id: 0x046d,
+        product_id,
+        manufacturer: "Maker".to_owned(),
+        product: "Pad".to_owned(),
+        bus: Bus::Bluetooth,
+        source: Source::DirectInput,
+        ..Default::default()
+    };
+    system.plug(info, &device);
+    let gamepads = Gamepads::with_backend(Box::new(system));
+    (device, gamepads)
+}
+
+#[test]
+fn generic_controllers_use_known_mappings() {
+    // Logitech Dual Action, or F310 with the switch at D.
+    let (device, mut gamepads) = generic(0xc216);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.has_mapping());
+    assert!(gamepad.can_rumble());
+    assert!(gamepad.guid().to_string().starts_with("0300"));
+    assert!(
+        gamepad
+            .guid()
+            .to_string()
+            .ends_with("6d04000016c2000000000000")
+    );
+    events(&mut gamepads);
+    // The state at the start is no movement.
+    device.push(&[0, 0, 0, 0]);
+    gamepads.update_at(ms(1));
+    assert_eq!(events(&mut gamepads), []);
+    device.push(&[1, 1, 128, 0]);
+    device.push(&[0, 0, 0xff, 0x7f]);
+    device.push(&[2, 0, 0x28, 0x23]);
+    device.push(&[9, 9, 9, 9]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.is_pressed(Button::South));
+    assert!(gamepad.is_pressed(Button::DpadRight));
+    assert_eq!(gamepad.axis(Axis::LeftX), 32767);
+}
+
+#[test]
+fn unknown_controllers_can_get_a_mapping() {
+    let (device, mut gamepads) = generic(0x0001);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(!gamepad.has_mapping());
+    assert_eq!(gamepad.joystick().buttons().len(), 13);
+    let guid = gamepad.guid();
+    device.push(&[1, 12, 1, 0]);
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.joystick().buttons()[12]);
+    assert!(!gamepad.is_pressed(Button::South));
+    gamepads
+        .add_mapping(&format!("{guid},My pad,a:b11,"))
+        .unwrap();
+    device.push(&[1, 11, 1, 0]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.is_pressed(Button::South));
+    assert_eq!(gamepad.name(), "My pad");
 }

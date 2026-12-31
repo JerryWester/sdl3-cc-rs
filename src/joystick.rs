@@ -123,6 +123,18 @@ impl Joystick {
         }
     }
 
+    /// Makes a joystick with any number of parts. The first value of an axis is
+    /// taken for the one at rest.
+    pub(crate) fn new_generic(axes: usize, buttons: usize, hats: usize) -> Self {
+        Self {
+            axes: vec![AxisState::default(); axes],
+            buttons: vec![false; buttons],
+            hats: vec![hat::CENTERED; hats],
+            accepts_input: true,
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn add_sensor(&mut self, kind: Sensor, rate: f32) {
         self.sensors.push(SensorState {
             kind,

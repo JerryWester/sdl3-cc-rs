@@ -71,6 +71,7 @@ fn main() -> Result<(), Error> {
                         continue;
                     };
                     describe(gamepad);
+                    let has_mapping = gamepad.has_mapping();
                     if seen.is_none() {
                         for sensor in [Sensor::Gyroscope, Sensor::Accelerometer] {
                             if gamepad.has_sensor(sensor) {
@@ -84,6 +85,13 @@ fn main() -> Result<(), Error> {
                             "the triggers, which rumble. Hold Back and Start (- and +) to end.\n"
                         );
                         seen = Some(Seen::new(event.gamepad));
+                        if !has_mapping {
+                            println!(
+                                "This controller has no mapping, so only its numbers are shown."
+                            );
+                            println!("Press Ctrl and C to end.\n");
+                            gamepads.set_raw_events(true);
+                        }
                     }
                 }
                 EventKind::Removed => {
@@ -109,6 +117,7 @@ fn main() -> Result<(), Error> {
                         *max = value.max(*max);
                     }
                 }
+                EventKind::RawAxis { .. } => {}
                 EventKind::Sensor { .. } => {
                     if let Some(seen) = &mut seen {
                         seen.sensor_events += 1;

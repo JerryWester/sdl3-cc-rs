@@ -13,14 +13,15 @@ is not the original, and SDL's authors have nothing to do with it.
 
 | | State |
 | --- | --- |
-| Windows | Xbox controllers and those that behave like one, and the 8BitDo controllers in the table below |
+| Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
 | Linux, browsers | Planned, `Gamepads::new` returns an error |
-| Other controllers, such as those for PlayStation and Switch | Planned |
+| SDL's own drivers for PlayStation, Switch and other controllers | Planned |
 
 | Controller | Tested with a real one |
 | --- | --- |
 | 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth |
 | Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
+| Other controllers (DirectInput) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
 Buttons (those on the back too), sticks, triggers, rumble, gyroscope,
@@ -35,6 +36,15 @@ controller's firmware 1.03 or newer.
 **Xbox controllers** are limited by XInput: at most four at a time, no rumble in
 the triggers, and no Share button or paddles. SDL has the same limits unless it
 is told to use another way.
+
+**Other controllers** are read with DirectInput, which has no motion sensors and
+no battery. SDL's 310 mappings tell what their buttons are. A controller that
+isn't in that list only has numbers (`Gamepad::has_mapping`) until the program
+adds a mapping, for example from
+[SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB).
+
+Under Steam, controllers that Steam Input takes care of are left to it, as in
+SDL.
 
 ## Using it
 
@@ -69,10 +79,9 @@ It shows what is pressed and rumbles with the triggers. Hold Back and Start
   program.
 - The program tells whether it has the focus, with `Gamepads::set_input_enabled`.
 - Devices coming and going are noticed without a window or a message loop.
-- SDL's hints are missing, except in mappings, where they are read from the
-  environment.
-- SDL's table of mappings for generic controllers is missing until there is a
-  driver for these.
+- Most of SDL's hints are missing. Those in mappings and those that Steam sets
+  are read from the environment.
+- Joysticks and wheels are in the same list as gamepads.
 
 ## License
 

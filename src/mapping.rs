@@ -324,7 +324,23 @@ pub(crate) struct MappingDb {
     xinput: Option<Entry>,
 }
 
+/// SDL's mappings for the controllers that DirectInput reads.
+const DIRECTINPUT: &str = include_str!("mappings/directinput.txt");
+
 impl MappingDb {
+    /// Has the mappings that SDL has for this system.
+    pub fn with_known() -> Self {
+        let mut this = Self::default();
+        if cfg!(any(windows, test)) {
+            for line in DIRECTINPUT.lines().filter(|line| !line.starts_with('#')) {
+                if let Err(err) = this.add(line) {
+                    log::warn!("a built-in mapping is broken: {err}");
+                }
+            }
+        }
+        this
+    }
+
     /// Adds a mapping, or replaces the one for the same controller. Returns
     /// whether there was a change. `SDL_AddGamepadMapping`.
     pub fn add(&mut self, mapping: &str) -> Result<bool, Error> {
@@ -437,7 +453,8 @@ impl MappingDb {
                 Some(entry) => Mapping::new(&entry.name, &entry.fields, guid),
                 None => Mapping::new("*", XINPUT, guid),
             },
-            None => Mapping::for_hid(guid),
+            None if guid.is_hid() => Mapping::for_hid(guid),
+            None => Mapping::new("*", "", guid),
         }
     }
 }
@@ -571,6 +588,20 @@ mod tests {
         assert_eq!(input(&mapping, Button::East), Some(Input::Button(0)));
         assert_eq!(input(&mapping, Button::North), Some(Input::Button(2)));
         assert_eq!(mapping.face_style, Some(FaceStyle::Bayx));
+    }
+
+    #[test]
+    fn known_mappings_are_complete() {
+        let lines = DIRECTINPUT.lines().filter(|line| !line.starts_with('#'));
+        let mut db = MappingDb::default();
+        for line in lines {
+            db.add(line).unwrap();
+        }
+        assert!(db.entries.len() > 280, "{}", db.entries.len());
+        for entry in &db.entries {
+            let mapping = db.get(entry.guid.with_crc(entry.crc.unwrap_or(0)));
+            assert!(!mapping.bindings.is_empty(), "{entry:?}");
+        }
     }
 
     #[test]

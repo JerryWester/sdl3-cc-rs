@@ -4,7 +4,7 @@
 //! This is a port of parts of SDL 3.4.22, not the original. It talks to
 //! 8BitDo controllers directly over HID, so it knows buttons that Windows
 //! doesn't, such as those on the back. Xbox controllers, and all others that
-//! behave like one, are read with XInput. Other controllers are still missing.
+//! behave like one, are read with XInput, and all others with DirectInput.
 //! So far this is only for Windows. On other systems [`Gamepads::new`] returns
 //! [`Error::UnsupportedPlatform`].
 //!
@@ -40,6 +40,7 @@ mod gamepad;
 mod guid;
 mod hid;
 mod ids;
+mod ignore;
 mod joystick;
 mod mapping;
 mod models;
@@ -48,7 +49,7 @@ mod rumble;
 mod types;
 
 use gamepad::Events;
-use hid::{HidBackend, HidInfo};
+use hid::{HidBackend, HidInfo, Source};
 use mapping::MappingDb;
 use rumble::Rumbler;
 
@@ -236,7 +237,7 @@ impl Gamepads {
             backend,
             devices: Vec::new(),
             last_id: 0,
-            mappings: MappingDb::default(),
+            mappings: MappingDb::with_known(),
             rumbler: Rumbler::default(),
             events: Events::default(),
             accepts_input: true,
@@ -338,8 +339,8 @@ impl Gamepads {
     /// Adds all mappings for this system from the text of a file such as
     /// `gamecontrollerdb.txt` and returns how many. Bad lines are skipped.
     ///
-    /// The controllers that this crate knows so far have mappings already, and
-    /// the lines of the well-known file are not for the way it reads them. Use
+    /// Most known controllers have mappings already. See
+    /// [`Gamepad::has_mapping`] for those that don't, and use
     /// [`Gamepad::mapping`] for a line to start from.
     pub fn add_mappings(&mut self, text: &str) -> usize {
         let count = self.mappings.add_all(text, PLATFORM);
@@ -378,14 +379,20 @@ impl Gamepads {
             }
         });
         for info in &found {
-            // As in SDL, a driver of ours knows more than XInput does.
+            if ignore::is_ignored(info) {
+                log::debug!("ignored {info:?}");
+                continue;
+            }
+            // As in SDL, a driver of ours knows more than Windows does.
             let is_same_model = |other: &HidInfo| {
                 (other.vendor_id, other.product_id) == (info.vendor_id, info.product_id)
             };
             let is_better = |other: &HidInfo| {
-                other.xinput.is_none() && is_same_model(other) && drivers::find(other).is_some()
+                other.source == Source::Hid
+                    && is_same_model(other)
+                    && drivers::find(other).is_some()
             };
-            if info.xinput.is_some() && found.iter().any(is_better) {
+            if info.source != Source::Hid && found.iter().any(is_better) {
                 log::debug!("left {info:?} to its own driver");
                 continue;
             }

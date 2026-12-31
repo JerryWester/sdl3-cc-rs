@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::drivers::{Driver, Start};
-use crate::hid::{Bus, HidDevice, HidInfo};
+use crate::hid::{Bus, HidDevice, HidInfo, Source};
 use crate::joystick::{Change, Joystick};
 use crate::mapping::{Binding, Input, Mapping, MappingDb, Output, is_between};
 use crate::rumble::Rumbler;
@@ -92,10 +92,19 @@ impl Gamepad {
         let (vendor_id, product_id) = (info.vendor_id, info.product_id);
         let ids = (vendor_id, product_id, info.version);
         let (manufacturer, product) = (&info.manufacturer, &info.product);
-        let mut guid = Guid::new(info.bus, ids, manufacturer, product, Guid::DRIVER_HID);
-        if let Some(subtype) = info.xinput {
-            guid = guid.with_xinput(subtype);
-        }
+        let mut guid = match info.source {
+            Source::Hid => Guid::new(info.bus, ids, manufacturer, product, Guid::DRIVER_HID),
+            Source::XInput(subtype) => {
+                Guid::new(Bus::Usb, ids, manufacturer, product, Guid::DRIVER_XINPUT)
+                    .with_type(subtype)
+            }
+            Source::DirectInput => {
+                // This is what SDL makes of it.
+                let has_ids = vendor_id != 0 && product_id != 0;
+                let bus = if has_ids { Bus::Usb } else { Bus::Bluetooth };
+                Guid::new(bus, ids, manufacturer, product, 0)
+            }
+        };
         let mut name = names::device_name(vendor_id, product_id, manufacturer, product);
         if let Some(better) = start.name
             && better != name
@@ -213,6 +222,14 @@ impl Gamepad {
             line += &format!("platform:{},", crate::PLATFORM);
         }
         line
+    }
+
+    /// Whether it is known what the parts of the controller are. If not, it has
+    /// no buttons and no axes here, only in [`Gamepad::joystick`], until
+    /// [`Gamepads::add_mapping`](crate::Gamepads::add_mapping) tells. That is so
+    /// for rare controllers, and for joysticks and wheels.
+    pub fn has_mapping(&self) -> bool {
+        !self.mapping.bindings.is_empty()
     }
 
     /// Whether the controller has this button.
