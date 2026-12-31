@@ -12,7 +12,7 @@ use crate::hid::{Bus, HidDevice, HidInfo, Source};
 use crate::joystick::{Change, Joystick};
 use crate::mapping::{Binding, Input, Mapping, MappingDb, Output, is_between};
 use crate::rumble::{Rules, Rumbler};
-use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, GamepadKind, Sensor};
+use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, Finger, GamepadKind, Sensor};
 use crate::{Error, Event, EventKind, Guid, models, names};
 
 mod pair;
@@ -22,6 +22,9 @@ const MAX_RUMBLE: Duration = Duration::from_millis(0xffff);
 /// How long Guide stays pressed at least. Some controllers send press and
 /// release at once.
 const MIN_GUIDE: Duration = Duration::from_millis(250);
+
+/// The same color is only sent again after this time.
+const LIGHT_REPEAT: Duration = Duration::from_secs(5);
 
 /// Tells controllers apart for as long as they are connected. One that comes
 /// back has a new id.
@@ -72,6 +75,8 @@ pub struct Gamepad {
     driver_kind: Option<GamepadKind>,
     /// Counts from 0.
     player: usize,
+    /// The last color that was wanted, and when.
+    light: Option<([u8; 3], Duration)>,
 }
 
 /// Notices whether a device has sent something.
@@ -184,6 +189,7 @@ impl Gamepad {
             mapping: shared.mappings.get_for(guid, start.kind),
             driver_kind: start.kind,
             player,
+            light: None,
             guide_pressed_at: Duration::ZERO,
             is_guide_release_late: false,
             rumbler: shared.rumbler,
@@ -415,6 +421,85 @@ impl Gamepad {
         self.joystick.sensor_data(sensor)
     }
 
+    /// How many touchpads the controller has.
+    pub fn touchpad_count(&self) -> usize {
+        self.joystick.touchpads().len()
+    }
+
+    /// The fingers that a touchpad knows, those that don't touch it too. Empty
+    /// if there is no such touchpad. If there are two, 0 is the left one.
+    pub fn fingers(&self, touchpad: usize) -> &[Finger] {
+        let touchpad = self.joystick.touchpads().get(touchpad);
+        touchpad.map_or(&[], Vec::as_slice)
+    }
+
+    /// The player's number, which counts from 0. At first it is the first one
+    /// that no other controller has.
+    pub fn player(&self) -> usize {
+        self.player
+    }
+
+    /// Sets the player's number, which controllers with lights for it show.
+    /// Several can have the same.
+    pub fn set_player(&mut self, player: usize) {
+        self.player = player;
+        self.driver.set_player(&*self.device, player);
+        self.send_reports();
+    }
+
+    /// Whether [`Gamepad::set_light`] works.
+    pub fn can_set_light(&self) -> bool {
+        self.driver.can_set_light()
+    }
+
+    /// Sets the color of the controller's light, such as the bar of a
+    /// PlayStation controller. The light around Home on a Nintendo Switch
+    /// controller has only a brightness, which is the greatest of the three.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the controller has no such light, or
+    /// [`Error::Io`] if it doesn't answer.
+    pub fn set_light(&mut self, red: u8, green: u8, blue: u8) -> Result<(), Error> {
+        self.set_light_at([red, green, blue], self.epoch.elapsed())
+    }
+
+    pub(crate) fn set_light_at(&mut self, color: [u8; 3], now: Duration) -> Result<(), Error> {
+        if !self.can_set_light() {
+            return Err(Error::Unsupported);
+        }
+        let is_old = self
+            .light
+            .is_some_and(|(last, at)| last == color && now < at + LIGHT_REPEAT);
+        if is_old {
+            return Ok(());
+        }
+        self.light = Some((color, now));
+        let result = self.driver.set_light(&*self.device, color);
+        self.send_reports();
+        Ok(result?)
+    }
+
+    /// Sends the controller a report that only its kind understands, such as
+    /// the state of a DualSense's triggers. The bytes are the same as for
+    /// `SDL_SendGamepadEffect`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if there are none for this kind or the length is
+    /// wrong, or [`Error::Io`] if the controller doesn't answer.
+    pub fn send_effect(&mut self, data: &[u8]) -> Result<(), Error> {
+        if data.is_empty() {
+            return Err(Error::Unsupported);
+        }
+        let result = self.driver.send_effect(&*self.device, data);
+        self.send_reports();
+        result.map_err(|err| match err.kind() {
+            io::ErrorKind::Unsupported => Error::Unsupported,
+            _ => err.into(),
+        })
+    }
+
     /// Whether [`Gamepad::rumble`] works.
     pub fn can_rumble(&self) -> bool {
         self.driver.can_rumble()
@@ -597,11 +682,6 @@ impl Gamepad {
         result.map(|()| has_report)
     }
 
-    /// The first free number, for the lights that tell players apart.
-    pub(crate) fn player(&self) -> usize {
-        self.player
-    }
-
     /// Stops everything that this has started.
     pub(crate) fn close(&mut self) {
         self.stop_rumble();
@@ -627,6 +707,7 @@ impl Gamepad {
         self.is_guide_release_late = false;
         self.main_rumble = Default::default();
         self.trigger_rumble = Default::default();
+        self.light = None;
         self.set_trigger_rest();
     }
 
@@ -693,6 +774,19 @@ impl Gamepad {
                     events.push(self.id, now, kind);
                     continue;
                 }
+                Change::Touch {
+                    touchpad,
+                    finger,
+                    state,
+                } => {
+                    let kind = EventKind::Touch {
+                        touchpad,
+                        finger,
+                        state,
+                    };
+                    events.push(self.id, now, kind);
+                    continue;
+                }
                 Change::Battery(battery) => {
                     events.push(self.id, now, EventKind::Battery(battery));
                     continue;
@@ -707,7 +801,7 @@ impl Gamepad {
                     self.handle_button(button, is_down, now, events);
                 }
                 Change::Hat { hat, value } => self.handle_hat(hat, value, now, events),
-                Change::Sensor { .. } | Change::Battery(_) => {}
+                Change::Sensor { .. } | Change::Touch { .. } | Change::Battery(_) => {}
             }
         }
     }

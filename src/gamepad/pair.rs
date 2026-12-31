@@ -107,6 +107,24 @@ impl Driver for Pair {
         self.with_both(|driver, device| driver.set_sensors_enabled(device, is_enabled))
     }
 
+    fn send_effect(&mut self, _device: &dyn HidDevice, data: &[u8]) -> io::Result<()> {
+        self.with_both(|driver, device| driver.send_effect(device, data))
+    }
+
+    fn can_set_light(&self) -> bool {
+        self.0.iter().any(Gamepad::can_set_light)
+    }
+
+    fn set_light(&mut self, _device: &dyn HidDevice, color: [u8; 3]) -> io::Result<()> {
+        self.with_both(|driver, device| {
+            if driver.can_set_light() {
+                driver.set_light(device, color)
+            } else {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        })
+    }
+
     fn can_rumble(&self) -> bool {
         self.0.iter().any(Gamepad::can_rumble)
     }

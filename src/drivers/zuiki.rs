@@ -187,6 +187,11 @@ impl Driver for Zuiki {
         }
     }
 
+    /// The data is a whole report.
+    fn send_effect(&mut self, device: &dyn HidDevice, data: &[u8]) -> io::Result<()> {
+        device.write(data)
+    }
+
     fn can_rumble(&self) -> bool {
         self.product_id != ZUIKI_EVOTOP_AXIS
     }

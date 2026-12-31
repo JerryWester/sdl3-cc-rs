@@ -5,7 +5,7 @@
 use std::io;
 use std::time::Duration;
 
-use super::{Driver, Start, read_i16};
+use super::{Driver, Start, read_i16, read_u16};
 use crate::hid::{HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::Joystick;
@@ -19,6 +19,7 @@ const COMMAND_LENGTH: usize = 48;
 const COMMAND_RUMBLE: u8 = 0x01;
 const COMMAND_FEATURES: u8 = 0x02;
 const COMMAND_PLAYER: u8 = 0x03;
+const COMMAND_LIGHT: u8 = 0x04;
 /// Rumble as by the usual motors, not with frequencies.
 const RUMBLE_STRENGTHS: u8 = 2;
 
@@ -193,6 +194,9 @@ struct SInput {
     has_left_stick: bool,
     has_right_stick: bool,
     has_analog_triggers: bool,
+    has_light: bool,
+    /// How many fingers each touchpad knows. A report has room for two in all.
+    touchpads: Vec<usize>,
     sensor_rate: f32,
     accelerometer_scale: f32,
     gyroscope_scale: f32,
@@ -290,6 +294,12 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
     let reported = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
     let (styles, buttons) = sanitize(reported, data[2]);
     let address = data[18..24].iter().map(|byte| format!("{byte:02x}"));
+    let touchpads = match data[16] {
+        _ if data[3] & 0x01 == 0 => vec![],
+        // SDL always uses the first finger, even if the controller says 0.
+        0 | 1 => vec![data[17].clamp(1, 2).into()],
+        _ => vec![1, 1],
+    };
     // SDL's numbers for the kinds start with one for unknown.
     let kind = usize::from(data[4]).checked_sub(1);
     let name = match (info.vendor_id, info.product_id) {
@@ -309,6 +319,8 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
             has_left_stick: has(4),
             has_right_stick: has(5),
             has_analog_triggers: has(6) || has(7),
+            has_light: data[3] & 0x02 != 0,
+            touchpads,
             sensor_rate: 1e6 / f32::from(number(6).max(1)),
             accelerometer_scale: GRAVITY * f32::from(number(8)) / 32768.0,
             gyroscope_scale: f32::from(number(10)).to_radians() / 32768.0,
@@ -363,6 +375,15 @@ impl SInput {
             joystick.send_battery(Battery { state, percent });
         }
         self.handle_sensors(joystick, data);
+
+        let touchpads = self.touchpads.iter().enumerate();
+        let fingers = touchpads.flat_map(|(number, &count)| (0..count).map(move |f| (number, f)));
+        for ((touchpad, finger), at) in fingers.zip([35, 41]) {
+            let part = |at| f32::from(read_i16(data, at)) / 65536.0 + 0.5;
+            let pressure = read_u16(data, at + 4);
+            let touch = [part(at), part(at + 2), f32::from(pressure) / 32768.0];
+            joystick.send_touch(touchpad, finger, (pressure > 0).then_some(touch));
+        }
     }
 
     fn handle_sensors(&mut self, joystick: &mut Joystick, data: &[u8]) {
@@ -394,6 +415,9 @@ impl Driver for SInput {
         }
         if self.has_accelerometer {
             joystick.add_sensor(Sensor::Accelerometer, self.sensor_rate);
+        }
+        for &fingers in &self.touchpads {
+            joystick.add_touchpad(fingers);
         }
         joystick
     }
@@ -430,6 +454,14 @@ impl Driver for SInput {
     /// The second byte is the command.
     fn report_header_length(&self) -> usize {
         2
+    }
+
+    fn can_set_light(&self) -> bool {
+        self.has_light
+    }
+
+    fn set_light(&mut self, device: &dyn HidDevice, color: [u8; 3]) -> io::Result<()> {
+        device.write(&command(COMMAND_LIGHT, &color))
     }
 
     fn can_rumble(&self) -> bool {
@@ -567,5 +599,37 @@ mod tests {
         for version in (0..count).map(|version: u32| version as u16) {
             assert_eq!(Styles::from_version(version).to_version(), version);
         }
+    }
+
+    #[test]
+    fn touchpads_and_light() {
+        for (count, fingers, expected) in [(1, 2, vec![2]), (2, 5, vec![1, 1]), (0, 0, vec![1])] {
+            let (device, start) = setup(features(&[(3, 0x03), (16, count), (17, fingers)]));
+            let mut driver = start.driver;
+            let mut joystick = driver.joystick();
+            let mut state = [0; 64];
+            state[0] = 1;
+            state[35..47].copy_from_slice(&[0, 0x40, 0, 0xc0, 0, 0x40, 0, 0, 0, 0, 1, 0]);
+            device.push(&state);
+            let result = driver.update(&device, &mut joystick, Duration::ZERO);
+            result.unwrap();
+            let counts: Vec<_> = joystick.touchpads().iter().map(Vec::len).collect();
+            assert_eq!(counts, expected);
+            let fingers = joystick.touchpads().concat();
+            let first = (fingers[0].x, fingers[0].y, fingers[0].pressure);
+            assert_eq!(first, (0.75, 0.25, 0.5));
+            assert!(fingers.iter().all(|finger| finger.is_down));
+
+            assert!(driver.can_set_light());
+            driver.set_light(&device, [7, 8, 9]).unwrap();
+            let written = device.written.lock().unwrap().pop().unwrap();
+            assert_eq!(
+                (&written[..6], written.len()),
+                (&[3, 4, 7, 8, 9, 0][..], 48)
+            );
+        }
+        let (_, start) = setup(features(&[]));
+        assert!(!start.driver.can_set_light());
+        assert!(start.driver.joystick().touchpads().is_empty());
     }
 }

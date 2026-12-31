@@ -7,7 +7,7 @@
 use std::io;
 use std::time::Duration;
 
-use super::{Driver, Start};
+use super::{Driver, Start, read_i16, read_u16, touch_from_center};
 use crate::hid::{HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::{Joystick, hat};
@@ -71,6 +71,9 @@ const BUTTONS: [u32; 22] = {
     buttons
 };
 
+/// Touches of the left touchpad and the right one.
+const TOUCHES: [u32; 2] = [0x0200_0000, 0x0020_0000];
+
 const HATS: [(u32, u8); 4] = [
     (0x2000, hat::UP),
     (0x0400, hat::DOWN),
@@ -130,10 +133,6 @@ fn set_settings(device: &dyn HidDevice, settings: &[(u8, u16)]) -> io::Result<()
         bytes.copy_from_slice(&[*setting, low, high]);
     }
     device.send_feature_report(&data)
-}
-
-fn value(data: &[u8], at: usize) -> i16 {
-    i16::from_le_bytes([data[at], data[at + 1]])
 }
 
 impl Triton {
@@ -217,7 +216,7 @@ impl Triton {
 
         // The controller has Z where SDL has Y.
         let rotated = |at: usize, max: f32| {
-            let scaled = |at| f32::from(value(data, at)) / 32768.0 * max;
+            let scaled = |at| f32::from(read_i16(data, at)) / 32768.0 * max;
             [scaled(at), scaled(at + 4), -scaled(at + 2)]
         };
         let gyroscope = rotated(40, 2000f32.to_radians());
@@ -236,14 +235,27 @@ fn handle_state(joystick: &mut Joystick, data: &[u8]) {
     let directions = HATS.iter().filter(|(mask, _)| pressed & mask != 0);
     joystick.send_hat(0, directions.fold(hat::CENTERED, |hat, (_, bit)| hat | bit));
 
-    let trigger = |at| (i32::from(value(data, at)) * 2 - 32768).max(-32768) as i16;
-    let up = |at| value(data, at).saturating_neg();
-    joystick.send_axis(0, value(data, 10));
+    let trigger = |at| (i32::from(read_i16(data, at)) * 2 - 32768).max(-32768) as i16;
+    let up = |at| read_i16(data, at).saturating_neg();
+    joystick.send_axis(0, read_i16(data, 10));
     joystick.send_axis(1, up(12));
-    joystick.send_axis(2, value(data, 14));
+    joystick.send_axis(2, read_i16(data, 14));
     joystick.send_axis(3, up(16));
     joystick.send_axis(4, trigger(6));
     joystick.send_axis(5, trigger(8));
+
+    // The short clock is in front of the touchpads.
+    let start = if data[0] == REPORT_STATE_SHORT_TIME {
+        20
+    } else {
+        18
+    };
+    for (touchpad, mask) in TOUCHES.into_iter().enumerate() {
+        let at = start + 6 * touchpad;
+        let (x, y) = (read_i16(data, at), read_i16(data, at + 2));
+        let touch = touch_from_center(x, y, read_u16(data, at + 4));
+        joystick.send_touch(touchpad, 0, (pressed & mask != 0).then_some(touch));
+    }
 }
 
 impl Driver for Triton {
@@ -252,6 +264,8 @@ impl Driver for Triton {
         let rate = 1_000_000.0 / SENSOR_INTERVAL_US;
         joystick.add_sensor(Sensor::Gyroscope, rate);
         joystick.add_sensor(Sensor::Accelerometer, rate);
+        joystick.add_touchpad(1);
+        joystick.add_touchpad(1);
         joystick
     }
 
@@ -284,6 +298,14 @@ impl Driver for Triton {
         set_settings(device, &[(SETTING_IMU_MODE, mode)])?;
         self.has_sensors_on = is_enabled;
         Ok(())
+    }
+
+    /// The data is a whole feature report.
+    fn send_effect(&mut self, device: &dyn HidDevice, data: &[u8]) -> io::Result<()> {
+        if data.len() != FEATURE_LENGTH {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        device.send_feature_report(data)
     }
 
     fn can_rumble(&self) -> bool {
@@ -426,5 +448,37 @@ mod tests {
             .update(&device, &mut joystick, Duration::ZERO)
             .unwrap();
         assert!(driver.is_connected());
+    }
+
+    #[test]
+    fn fingers_on_both_touchpads() {
+        let mut pads = Vec::new();
+        for value in [16384i16, 16384, 16384, -32768, 0, 32767] {
+            pads.extend(value.to_le_bytes());
+        }
+        let both = 0x0220_0000u32.to_le_bytes();
+        for (id, at) in [(REPORT_STATE, 18), (REPORT_STATE_SHORT_TIME, 20)] {
+            let device = FakeDevice::default();
+            let info = info(STEAM_CONTROLLER_2, None);
+            let mut driver = start(&info, &device).unwrap().driver;
+            let mut joystick = driver.joystick();
+            device.push(&state(id, &[(2, &both), (at, &pads)]));
+            let result = driver.update(&device, &mut joystick, Duration::ZERO);
+            result.unwrap();
+            let [left, right] = [0, 1].map(|number| joystick.touchpads()[number][0]);
+            assert!(left.is_down && right.is_down);
+            assert_eq!((left.x, left.y, left.pressure), (0.75, 0.25, 0.5));
+            assert_eq!((right.x, right.y), (0.0, 0.5));
+
+            device.push(&state(id, &[]));
+            let result = driver.update(&device, &mut joystick, Duration::ZERO);
+            result.unwrap();
+            let left = joystick.touchpads()[0][0];
+            assert_eq!((left.is_down, left.x, left.y), (false, 0.75, 0.25));
+
+            assert!(driver.send_effect(&device, &[1; 65]).is_err());
+            driver.send_effect(&device, &[1; 64]).unwrap();
+            assert!(device.features_sent.lock().unwrap().contains(&vec![1; 64]));
+        }
     }
 }

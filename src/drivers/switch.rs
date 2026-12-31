@@ -34,6 +34,7 @@ const COMMAND_DEVICE_INFO: u8 = 0x02;
 const COMMAND_INPUT_MODE: u8 = 0x03;
 const COMMAND_READ_FLASH: u8 = 0x10;
 const COMMAND_PLAYER_LIGHTS: u8 = 0x30;
+const COMMAND_HOME_LIGHT: u8 = 0x38;
 const COMMAND_ENABLE_IMU: u8 = 0x40;
 const COMMAND_ENABLE_VIBRATION: u8 = 0x48;
 
@@ -273,6 +274,7 @@ struct Switch {
     is_input_only: bool,
     is_grip: bool,
     has_sensors: bool,
+    has_home_light: bool,
     /// Whether the buttons are where their labels say, instead of in the same
     /// place on all controllers.
     has_other_faces: bool,
@@ -290,7 +292,8 @@ struct Switch {
     is_enhanced: bool,
     command_number: u8,
     neutral_rumble: [u8; 4],
-    rumble: [u8; 4],
+    /// What the left and the right motor do.
+    rumble: [[u8; 4]; 2],
 
     sticks: [[Range; 2]; 2],
     simple_sticks: [[Range; 2]; 2],
@@ -303,6 +306,16 @@ struct Switch {
     sample_interval: Duration,
     sensor_time: Duration,
     last_input: Option<Duration>,
+}
+
+/// `HasHomeLED`. Some controllers without the light turn themselves off when it
+/// is set.
+fn has_home_light(ids: (u16, u16), model: Model) -> bool {
+    const POWER_A: (u16, u16) = (0, 0);
+    const HORI_WIRELESS_PAD: (u16, u16) = (0x0f0d, 0x00f6);
+    ![POWER_A, HORI_WIRELESS_PAD].contains(&ids)
+        && !matches!(model, Model::Unknown | Model::Licensed)
+        && (ids.0 != VENDOR_NINTENDO || model == Model::Pro || model.is_joycon())
 }
 
 /// `HIDAPI_DriverSwitch_InitDevice`.
@@ -324,6 +337,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         is_input_only: SWITCH_INPUT_ONLY.contains(&ids),
         is_grip: ids == (VENDOR_NINTENDO, SWITCH_JOYCON_GRIP),
         has_sensors: false,
+        has_home_light: false,
         has_other_faces: is_gamecube,
         is_connected: true,
         is_paired: false,
@@ -334,7 +348,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         is_enhanced: false,
         command_number: 0,
         neutral_rumble,
-        rumble: neutral_rumble,
+        rumble: [neutral_rumble; 2],
         sticks: [[Range::new(0xfff, 0xfff, 0xfff); 2]; 2],
         simple_sticks: [[Range::SIMPLE; 2]; 2],
         imu_scale: ImuScale::default(),
@@ -395,6 +409,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
     }
     let model = driver.model;
     driver.has_sensors = !model.is_classic() && ids != PDP_REALMZ_WIRELESS;
+    driver.has_home_light = has_home_light(ids, model);
     driver.has_other_faces |= model.is_classic() && model != Model::Snes;
     let product_id = model.product_id().filter(|_| has_answered);
     Some(Start {
@@ -460,22 +475,33 @@ impl Switch {
         number
     }
 
+    fn rumble_report(&mut self) -> Vec<u8> {
+        let mut report = vec![OUTPUT_RUMBLE, self.next_number()];
+        report.extend(self.rumble.as_flattened());
+        self.padded(&report)
+    }
+
+    fn command_report(&mut self, command: u8, data: &[u8]) -> Vec<u8> {
+        let mut report = vec![OUTPUT_COMMAND, self.next_number()];
+        report.extend(self.rumble.as_flattened());
+        report.push(command);
+        report.extend(data);
+        self.padded(&report)
+    }
+
     /// `WriteSubcommand`, with the answer from its data on.
     fn send(&mut self, device: &dyn HidDevice, command: u8, data: &[u8]) -> io::Result<Report> {
         let mut result = Err(io::ErrorKind::TimedOut.into());
         for _ in 0..self.attempts {
-            let mut report = vec![OUTPUT_COMMAND, self.next_number()];
-            report.extend(self.rumble);
-            report.extend(self.rumble);
-            report.push(command);
-            report.extend(data);
-            result = device.write(&self.padded(&report)).and_then(|()| {
+            let report = self.command_report(command, data);
+            result = device.write(&report).and_then(|()| {
                 self.read_reply(device, |reply| {
                     reply[0] == REPORT_REPLY
                         && reply[13] & 0x80 != 0
                         && reply[14] == command
                         // An answer about another address is an old one.
                         && (command != COMMAND_READ_FLASH
+                            || data.len() < 5
                             || (reply[15..19] == data[..4] && reply[19] >= data[4]))
                 })
             });
@@ -1093,7 +1119,7 @@ impl Driver for Switch {
         }
         self.has_sensors_on = false;
         self.has_sensor_data = false;
-        self.rumble = self.neutral_rumble;
+        self.rumble = [self.neutral_rumble; 2];
         // One report can tell which kind it sends.
         let mut data = [0; PACKET_LENGTH];
         if self.initial_mode.is_none()
@@ -1201,6 +1227,47 @@ impl Driver for Switch {
         Ok(())
     }
 
+    /// The light around Home.
+    fn can_set_light(&self) -> bool {
+        self.has_home_light && matches!(self.model, Model::Pro | Model::JoyConRight)
+    }
+
+    /// `SetHomeLED`.
+    fn set_light(&mut self, device: &dyn HidDevice, color: [u8; 3]) -> io::Result<()> {
+        let brightest = color.into_iter().max().unwrap_or(0);
+        let percent = (f32::from(brightest) / 255.0 * 100.0) as u8;
+        let intensity = match percent {
+            0 => 0,
+            1..65 => (percent + 5) / 10,
+            _ => (15.0 * (f32::from(percent) / 100.0).powf(2.13)).ceil() as u8,
+        } << 4;
+        // One cycle that doesn't repeat, and stays as it is at its end.
+        let report = self.command_report(COMMAND_HOME_LIGHT, &[0x01, intensity, intensity, 0]);
+        // Nobody has to wait for the answer.
+        device.write(&report)
+    }
+
+    /// The data is a rumble report, or a command and what goes with it.
+    fn send_effect(&mut self, device: &dyn HidDevice, data: &[u8]) -> io::Result<()> {
+        const RUMBLE_LENGTH: usize = 10;
+        match data {
+            _ if self.is_input_only => Err(io::ErrorKind::Unsupported.into()),
+            &[OUTPUT_RUMBLE, _, a, b, c, d, e, f, g, h] => {
+                self.rumble = [[a, b, c, d], [e, f, g, h]];
+                let report = self.rumble_report();
+                device.write(&report)
+            }
+            _ if data.len() == RUMBLE_LENGTH => Err(io::ErrorKind::Unsupported.into()),
+            // It would send nothing any more.
+            [COMMAND_INPUT_MODE, _, ..] if !self.is_bluetooth => Ok(()),
+            [COMMAND_HOME_LIGHT, _, ..] if !self.has_home_light => Ok(()),
+            [command, payload @ ..] if (1..=255).contains(&payload.len()) => {
+                self.send(device, *command, payload).map(drop)
+            }
+            _ => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     fn can_rumble(&self) -> bool {
         self.model == Model::Pro || self.model.is_joycon()
     }
@@ -1209,15 +1276,13 @@ impl Driver for Switch {
         if self.is_input_only {
             return None;
         }
-        self.rumble = if low == 0 && high == 0 {
+        let rumble = if low == 0 && high == 0 {
             self.neutral_rumble
         } else {
             encode_rumble(low, high)
         };
-        let mut report = vec![OUTPUT_RUMBLE, self.next_number()];
-        report.extend(self.rumble);
-        report.extend(self.rumble);
-        Some(self.padded(&report))
+        self.rumble = [rumble; 2];
+        Some(self.rumble_report())
     }
 
     fn rumble_resend(&self) -> Duration {
@@ -1577,6 +1642,48 @@ pub(crate) mod tests {
                 }
             }
             update(&mut *driver, &device, &mut joystick, 0);
+        }
+    }
+
+    #[test]
+    fn light_around_home() {
+        for (model, product_id, has_light) in [
+            (3, SWITCH_PRO, true),
+            (2, SWITCH_JOYCON_RIGHT, true),
+            (1, SWITCH_JOYCON_LEFT, false),
+            (6, SWITCH_PRO, false),
+            (11, SWITCH_PRO, false),
+        ] {
+            let (_, start) = connected(model, &info(product_id, Bus::Bluetooth));
+            assert_eq!(start.driver.can_set_light(), has_light, "{model}");
+        }
+        let (device, start) = connected(3, &info(SWITCH_PRO, Bus::Bluetooth));
+        let mut driver = start.driver;
+        for (color, intensity) in [([0, 0, 0], 0x00), ([0, 128, 5], 0x50), ([255, 0, 0], 0xf0)] {
+            commands(&device);
+            driver.set_light(&device, color).unwrap();
+            let written = device.written.lock().unwrap().pop().unwrap();
+            assert_eq!(written[10..15], [0x38, 1, intensity, intensity, 0]);
+        }
+    }
+
+    #[test]
+    fn raw_effects() {
+        let (device, start) = connected(6, &info(SWITCH_PRO, Bus::Usb));
+        let mut driver = start.driver;
+        commands(&device);
+        let effect = [OUTPUT_RUMBLE, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        driver.send_effect(&device, &effect).unwrap();
+        let written = device.written.lock().unwrap().pop().unwrap();
+        assert_eq!((written[0], &written[2..10]), (OUTPUT_RUMBLE, &effect[2..]));
+        // Both of these would do harm here, so they do nothing.
+        driver.send_effect(&device, &[0x03, 0x3f]).unwrap();
+        driver.send_effect(&device, &[0x38, 1, 0, 0, 0]).unwrap();
+        assert_eq!(commands(&device), []);
+        driver.send_effect(&device, &[0x30, 0x0f]).unwrap();
+        assert_eq!(commands(&device), [(0x30, 0x0f)]);
+        for effect in [&[][..], &[0x30], &[9; 10], &[0x30; 257]] {
+            assert!(driver.send_effect(&device, effect).is_err());
         }
     }
 }

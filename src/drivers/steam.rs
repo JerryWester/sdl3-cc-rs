@@ -567,6 +567,15 @@ impl Driver for SteamController {
         Ok(())
     }
 
+    /// The data is a whole feature report.
+    fn send_effect(&mut self, device: &dyn HidDevice, data: &[u8]) -> io::Result<()> {
+        if data.len() != FEATURE_LENGTH {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        // Without the 0 in front, which only a cable needs.
+        self.send(device, &data[1..])
+    }
+
     fn rumble(&mut self, _: u16, _: u16) -> Option<Vec<u8>> {
         None
     }
@@ -797,6 +806,30 @@ mod tests {
                 }
             }
             update(&mut *driver, &device, &mut joystick);
+        }
+    }
+
+    #[test]
+    fn raw_feature_reports() {
+        for (product_id, bus, count) in [(WIRED, Bus::Usb, 1), (BLUETOOTH, Bus::Bluetooth, 4)] {
+            let mut info = info(product_id, bus, Some(2));
+            info.serial = "1".to_owned();
+            let device = FakeDevice::default();
+            let mut answer = vec![0; 65];
+            answer[1..14].copy_from_slice(&[0x83, 10, 1, 0, 0, 0, 0, 11, 0x88, 0x13, 0, 0, 0]);
+            device.set_feature(&answer);
+            let mut driver = start(&info, &device).unwrap().driver;
+            sent(&device);
+            assert!(driver.send_effect(&device, &[0; 64]).is_err());
+            assert!(sent(&device).is_empty());
+            let mut data = vec![7; 65];
+            data[0] = 0;
+            driver.send_effect(&device, &data).unwrap();
+            let reports = sent(&device);
+            assert_eq!(reports.len(), count);
+            if bus == Bus::Usb {
+                assert_eq!(reports, [data]);
+            }
         }
     }
 }

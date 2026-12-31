@@ -1,10 +1,10 @@
 //! SDL3's game controller code in native Rust. Building it needs no C or C++
 //! toolchain.
 //!
-//! This is a port of parts of SDL 3.4.22, not the original. It talks to
-//! 8BitDo controllers directly over HID, so it knows buttons that Windows
-//! doesn't, such as those on the back. Xbox controllers, and all others that
-//! behave like one, are read with XInput, and all others with DirectInput.
+//! This is a port of parts of SDL 3.4.22, not the original. It talks to many
+//! controllers directly over HID, so it knows parts of them that Windows
+//! doesn't, such as the buttons on the back. Xbox controllers, and all others
+//! that behave like one, are read with XInput, and all others with DirectInput.
 //! So far this is only for Windows. On other systems [`Gamepads::new`] returns
 //! [`Error::UnsupportedPlatform`].
 //!
@@ -57,7 +57,7 @@ pub use gamepad::{Gamepad, GamepadId};
 pub use guid::Guid;
 pub use hid::Bus;
 pub use joystick::{Joystick, hat};
-pub use types::{Axis, Battery, Button, ButtonLabel, GamepadKind, PowerState, Sensor};
+pub use types::{Axis, Battery, Button, ButtonLabel, Finger, GamepadKind, PowerState, Sensor};
 
 /// This system's name in SDL's mappings.
 pub(crate) const PLATFORM: &str = if cfg!(windows) {
@@ -156,6 +156,15 @@ pub enum EventKind {
         /// When it was measured, by a clock that is only good for the time
         /// between two events of the same controller.
         sensor_time: Duration,
+    },
+    /// A finger has touched a touchpad, moved on it or left it.
+    Touch {
+        /// The touchpad's number. If there are two, 0 is the left one.
+        touchpad: usize,
+        /// The finger's number, which it has until it leaves.
+        finger: usize,
+        /// Where it is now.
+        state: Finger,
     },
     /// The battery's state has changed.
     Battery(Battery),

@@ -7,7 +7,7 @@
 use std::io;
 use std::time::Duration;
 
-use super::{Driver, Start};
+use super::{Driver, Start, read_i16, read_u16, touch_from_center};
 use crate::hid::{HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::{Joystick, hat};
@@ -65,6 +65,9 @@ const BUTTONS: [u64; 20] = {
     buttons[19] = 0x0000_4000 << 32;
     buttons
 };
+
+/// Touches of the left touchpad and the right one.
+const TOUCHES: [u64; 2] = [0x0008_0000, 0x0010_0000];
 
 const HATS: [(u64, u8); 4] = [
     (0x0100, hat::UP),
@@ -158,7 +161,7 @@ impl SteamDeck {
         let directions = HATS.iter().filter(|(mask, _)| pressed & mask != 0);
         joystick.send_hat(0, directions.fold(hat::CENTERED, |hat, (_, bit)| hat | bit));
 
-        let value = |at: usize| i16::from_le_bytes([data[at], data[at + 1]]);
+        let value = |at| read_i16(data, at);
         let trigger = |at| (i32::from(value(at)) * 2 - 32768).max(-32768) as i16;
         joystick.send_axis(0, value(48));
         joystick.send_axis(1, value(50).saturating_neg());
@@ -166,6 +169,13 @@ impl SteamDeck {
         joystick.send_axis(3, value(54).saturating_neg());
         joystick.send_axis(4, trigger(44));
         joystick.send_axis(5, trigger(46));
+
+        for (touchpad, mask) in TOUCHES.into_iter().enumerate() {
+            let at = 16 + 4 * touchpad;
+            let pressure = read_u16(data, 56 + 2 * touchpad);
+            let touch = touch_from_center(value(at), value(at + 2), pressure);
+            joystick.send_touch(touchpad, 0, (pressed & mask != 0).then_some(touch));
+        }
 
         self.sensor_time += REPORT_INTERVAL;
         // The Deck has Z where SDL has Y.
@@ -186,6 +196,8 @@ impl Driver for SteamDeck {
         let rate = 1.0 / REPORT_INTERVAL.as_secs_f32();
         joystick.add_sensor(Sensor::Gyroscope, rate);
         joystick.add_sensor(Sensor::Accelerometer, rate);
+        joystick.add_touchpad(1);
+        joystick.add_touchpad(1);
         joystick
     }
 
@@ -325,5 +337,23 @@ mod tests {
             rumble[..12],
             [0, 0xeb, 0, 0, 0, 0, 0x34, 0x12, 0xff, 0, 2, 0]
         );
+    }
+
+    #[test]
+    fn fingers_on_both_touchpads() {
+        let device = FakeDevice::default();
+        device.push(&state(&[]));
+        let mut driver = start(&info(), &device).unwrap().driver;
+        let mut joystick = driver.joystick();
+        // Only the right one is touched.
+        let positions = [0, 0x40, 0, 0x40, 0, 0x40, 0, 0xc0];
+        let report = state(&[(10, &[0x10]), (16, &positions), (58, &[0, 0x40])]);
+        device.push(&report);
+        let result = driver.update(&device, &mut joystick, Duration::ZERO);
+        result.unwrap();
+        assert!(!joystick.touchpads()[0][0].is_down);
+        let right = joystick.touchpads()[1][0];
+        let expected = (true, 0.75, 0.75, 0.5);
+        assert_eq!((right.is_down, right.x, right.y, right.pressure), expected);
     }
 }

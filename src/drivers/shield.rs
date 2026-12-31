@@ -102,6 +102,14 @@ fn handle_v103(joystick: &mut Joystick, data: &[u8]) {
     send_axes(joystick, data, [4, 6, 8, 10, 12, 14]);
 }
 
+fn handle_touchpad(joystick: &mut Joystick, data: &[u8]) {
+    let part = |value: u8, first: f32, length: f32| (f32::from(value) - first) / length;
+    joystick.send_button(TOUCHPAD, data[1] & 0x01 != 0);
+    let is_down = data[1] & 0x80 == 0;
+    let touch = [part(data[2], 112.0, 80.0), part(data[4], 64.0, 21.0), 1.0];
+    joystick.send_touch(0, 0, is_down.then_some(touch));
+}
+
 fn handle_v104(joystick: &mut Joystick, data: &[u8]) {
     const OTHERS: [(usize, u8, usize); 3] = [
         (4, 0x01, Button::Start as usize),
@@ -149,7 +157,11 @@ impl Shield {
 
 impl Driver for Shield {
     fn joystick(&self) -> Joystick {
-        Joystick::new_gamepad(if self.is_v103 { 15 } else { 12 })
+        let mut joystick = Joystick::new_gamepad(if self.is_v103 { 15 } else { 12 });
+        if self.is_v103 {
+            joystick.add_touchpad(1);
+        }
+        joystick
     }
 
     fn open(&mut self, _device: &dyn HidDevice, _player: usize) {
@@ -177,7 +189,7 @@ impl Driver for Shield {
                 _ if size == 0 => return Ok(()),
                 REPORT_STATE if size == V103_STATE_LENGTH => handle_v103(joystick, &data),
                 REPORT_STATE if size >= 23 => handle_v104(joystick, &data),
-                REPORT_TOUCH => joystick.send_button(TOUCHPAD, data[1] & 0x01 != 0),
+                REPORT_TOUCH => handle_touchpad(joystick, &data),
                 REPORT_REPLY => self.handle_reply(joystick, &data),
                 _ => {}
             }
@@ -191,6 +203,19 @@ impl Driver for Shield {
     /// The second byte is the command.
     fn report_header_length(&self) -> usize {
         2
+    }
+
+    /// The data is a command and what goes with it.
+    fn send_effect(&mut self, _device: &dyn HidDevice, data: &[u8]) -> io::Result<()> {
+        let Some((&command, payload)) = data.split_first() else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        if payload.len() > COMMAND_LENGTH - 3 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let report = self.command(command, payload);
+        self.outbox.push(report);
+        Ok(())
     }
 
     fn can_rumble(&self) -> bool {
@@ -323,5 +348,28 @@ mod tests {
         }
         let result = driver.update(&device, &mut joystick, Duration::ZERO);
         result.unwrap();
+    }
+
+    #[test]
+    fn touchpad_and_raw_commands() {
+        let (device, mut driver, mut joystick) = setup(SHIELD_CONTROLLER_V103);
+        device.push(&[2, 0x00, 0x98, 0, 0x55]);
+        let result = driver.update(&device, &mut joystick, Duration::ZERO);
+        result.unwrap();
+        let finger = joystick.touchpads()[0][0];
+        assert!(finger.is_down);
+        assert_eq!((finger.x, finger.y), (0.5, 1.0));
+        device.push(&[2, 0x80, 0x70, 0, 0x40]);
+        let result = driver.update(&device, &mut joystick, Duration::ZERO);
+        result.unwrap();
+        assert!(!joystick.touchpads()[0][0].is_down);
+
+        driver.take_reports();
+        assert!(driver.send_effect(&device, &[]).is_err());
+        assert!(driver.send_effect(&device, &[1; 32]).is_err());
+        driver.send_effect(&device, &[0x39, 1, 2]).unwrap();
+        let report = driver.take_reports().remove(0);
+        assert_eq!((report[0], report[1], report.len()), (4, 0x39, 33));
+        assert_eq!(report[3..6], [1, 2, 0]);
     }
 }

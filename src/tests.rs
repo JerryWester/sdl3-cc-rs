@@ -696,3 +696,64 @@ fn a_flydigi_controller_has_the_buttons_of_its_model() {
     assert!(gamepad.has_button(Button::LeftPaddle2) && gamepad.has_button(Button::Misc3));
     assert!(!gamepad.has_button(Button::Misc4));
 }
+
+#[test]
+fn a_touchpad_and_a_light() {
+    let device = Arc::new(FakeDevice::default());
+    device.answer(|report| match report[..2] {
+        [3, 2] => {
+            let mut reply = vec![0; 64];
+            reply[..2].copy_from_slice(&[2, 2]);
+            // A touchpad for one finger, and the light.
+            reply[5] = 0x03;
+            reply[18..20].copy_from_slice(&[1, 1]);
+            vec![reply]
+        }
+        _ => vec![],
+    });
+    let mut gamepads = single(PROGCC, &device);
+    while gamepads.next_event().is_some() {}
+    let mut state = [0; 64];
+    state[0] = 1;
+    state[40] = 0x40;
+    device.push(&state);
+    gamepads.update_at(ms(1));
+    let expected = Finger {
+        is_down: true,
+        x: 0.5,
+        y: 0.5,
+        pressure: 0.5,
+    };
+    let event = gamepads.next_event().unwrap();
+    let kind = EventKind::Touch {
+        touchpad: 0,
+        finger: 0,
+        state: expected,
+    };
+    assert_eq!(event.kind, kind);
+    // Without the focus, fingers can only leave.
+    gamepads.set_input_enabled(false);
+    device.push(&[1; 64]);
+    state[40] = 0;
+    device.push(&state);
+    device.push(&[1; 64]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    assert_eq!(gamepad.touchpad_count(), 1);
+    assert!(!gamepad.fingers(0)[0].is_down);
+    assert!(gamepad.fingers(1).is_empty());
+
+    // The same color again is only sent after a while.
+    device.written.lock().unwrap().clear();
+    for (at, color, count) in [
+        (0, [1, 2, 3], 1),
+        (4999, [1, 2, 3], 1),
+        (5000, [1, 2, 3], 2),
+        (5001, [3, 2, 1], 3),
+    ] {
+        gamepad.set_light_at(color, ms(at)).unwrap();
+        assert_eq!(device.written.lock().unwrap().len(), count);
+    }
+    let result = gamepad.send_effect(&[1, 2, 3]);
+    assert!(matches!(result, Err(Error::Unsupported)));
+}

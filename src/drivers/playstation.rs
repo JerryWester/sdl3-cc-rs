@@ -179,6 +179,8 @@ struct PlayStation {
     good_checksums: u16,
     player: usize,
     rumble: [u8; 2],
+    /// The color of the light, if it isn't the player's.
+    light: Option<[u8; 3]>,
     light_state: LightState,
     outbox: Vec<Vec<u8>>,
 }
@@ -270,6 +272,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         good_checksums: 0,
         player: 0,
         rumble: [0; 2],
+        light: None,
         light_state: LightState::Unknown,
         outbox: Vec::new(),
     };
@@ -577,6 +580,7 @@ impl PlayStation {
                 joystick.send_battery(Battery { state, percent });
             }
         }
+        self.handle_touchpad(joystick, &data[34..], 920.0);
         if self.has_sensors && joystick.has_enabled_sensor() {
             // One tick is 16/3 microseconds.
             let time = self.count_short_ticks(&data[9..]) * 16_000 / 3;
@@ -594,6 +598,9 @@ impl PlayStation {
         for (mask, button) in PS5_BUTTONS {
             joystick.send_button(button, data[9] & mask != 0);
         }
+
+        let touchpad = if self.has_other_layout { 31 } else { 32 };
+        self.handle_touchpad(joystick, &data[touchpad..], 1070.0);
 
         let byte = data[if self.has_other_layout { 29 } else { 52 }];
         let (status, level) = (byte >> 4, byte & 0x0f);
@@ -632,6 +639,22 @@ impl PlayStation {
                 self.light_state = LightState::Ready;
                 self.send_effects(PS5_LIGHT | PS5_PLAYER_LIGHTS);
             }
+        }
+    }
+
+    /// Four bytes for each finger: a counter, whose upper bit is there when
+    /// nothing touches, and the position with 12 bits for each axis.
+    fn handle_touchpad(&self, joystick: &mut Joystick, data: &[u8], height: f32) {
+        const WIDTH: f32 = 1920.0;
+        if !self.has_touchpad {
+            return;
+        }
+        for (finger, data) in data.chunks(4).take(2).enumerate() {
+            let is_down = data[0] & 0x80 == 0;
+            let x = u16::from_le_bytes([data[1], data[2] & 0x0f]);
+            let y = u16::from(data[2] >> 4) | u16::from(data[3]) << 4;
+            let touch = [f32::from(x) / WIDTH, f32::from(y) / height, 1.0];
+            joystick.send_touch(0, finger, is_down.then_some(touch));
         }
     }
 
@@ -685,6 +708,14 @@ impl PlayStation {
         }
     }
 
+    fn show_player(&mut self) {
+        self.send_effects(if self.is_ps5 {
+            PS5_LIGHT | PS5_PLAYER_LIGHTS
+        } else {
+            PS4_LIGHT
+        });
+    }
+
     /// Queues a report with the present state of these effects.
     fn send_effects(&mut self, mask: u8) {
         if let Some(report) = self.effects(mask) {
@@ -696,7 +727,7 @@ impl PlayStation {
         if !self.has_effects {
             return None;
         }
-        let mut report = if self.is_ps5 {
+        let report = if self.is_ps5 {
             let is_light = mask & (PS5_LIGHT | PS5_PLAYER_LIGHTS) != 0;
             if self.is_bluetooth
                 && self.is_enhanced
@@ -710,16 +741,22 @@ impl PlayStation {
         } else {
             self.ps4_effects(mask)
         };
+        Some(self.finish(report))
+    }
+
+    /// Adds what Bluetooth needs.
+    fn finish(&self, mut report: Vec<u8>) -> Vec<u8> {
         if self.is_bluetooth {
             let end = report.len() - 4;
             let checksum = crc32(0xa2, &report[..end]);
             report[end..].copy_from_slice(&checksum.to_le_bytes());
         }
-        Some(report)
+        report
     }
 
-    fn ps4_effects(&self, mask: u8) -> Vec<u8> {
-        let (mut report, offset) = if self.is_bluetooth && self.is_sony {
+    /// An empty report, and where the effects start.
+    fn ps4_frame(&self, mask: u8) -> (Vec<u8>, usize) {
+        if self.is_bluetooth && self.is_sony {
             let mut report = vec![0; 78];
             report[0] = PS4_BLUETOOTH_EFFECTS;
             // This has HID data and a checksum.
@@ -736,14 +773,21 @@ impl PlayStation {
                 PS4_RUMBLE | PS4_LIGHT | PS4_BLINK
             };
             (report, 4)
-        };
+        }
+    }
+
+    /// `HIDAPI_DriverPS4_UpdateEffects`.
+    fn ps4_effects(&self, mask: u8) -> Vec<u8> {
+        let (mut report, offset) = self.ps4_frame(mask);
         if self.has_rumble {
             let [low, high] = self.rumble;
             report[offset] = high;
             report[offset + 1] = low;
         }
         if self.has_light {
-            let color = PS4_COLORS[self.player % PS4_COLORS.len()];
+            let color = self
+                .light
+                .unwrap_or(PS4_COLORS[self.player % PS4_COLORS.len()]);
             report[offset + 2..offset + 5].copy_from_slice(&color);
         }
         report
@@ -751,7 +795,14 @@ impl PlayStation {
 
     /// `HIDAPI_DriverPS5_UpdateEffects`.
     fn ps5_effects(&self, mask: u8) -> Vec<u8> {
-        let (mut report, offset) = if self.is_bluetooth {
+        let (mut report, offset) = self.ps5_frame();
+        self.fill_ps5_effects(&mut report[offset..], mask);
+        report
+    }
+
+    /// An empty report, and where the effects start.
+    fn ps5_frame(&self) -> (Vec<u8>, usize) {
+        if self.is_bluetooth {
             let mut report = vec![0; 78];
             report[0] = PS5_BLUETOOTH_EFFECTS;
             report[2] = 0x10;
@@ -760,8 +811,10 @@ impl PlayStation {
             let mut report = vec![0; 48];
             report[0] = PS5_EFFECTS;
             (report, 1)
-        };
-        let effects = &mut report[offset..];
+        }
+    }
+
+    fn fill_ps5_effects(&self, effects: &mut [u8], mask: u8) {
         if self.has_rumble {
             // Without the bits, the controller plays sounds with its motors.
             const NO_SOUND: u8 = 0x02;
@@ -787,7 +840,9 @@ impl PlayStation {
             }
             if mask & PS5_LIGHT != 0 {
                 effects[1] |= 0x04;
-                let color = PS5_COLORS[self.player % PS5_COLORS.len()];
+                let color = self
+                    .light
+                    .unwrap_or(PS5_COLORS[self.player % PS5_COLORS.len()]);
                 effects[44..47].copy_from_slice(&color);
             }
         }
@@ -797,7 +852,6 @@ impl PlayStation {
             effects[1] |= 0x10;
             effects[43] = PLAYER_LIGHTS[self.player % PLAYER_LIGHTS.len()] | AT_ONCE;
         }
-        report
     }
 
     /// A report without a checksum, which does nothing. It makes Windows
@@ -916,6 +970,9 @@ impl Driver for PlayStation {
         if self.has_sensors || self.guitar.has_tilt {
             joystick.add_sensor(Sensor::Accelerometer, rate);
         }
+        if self.has_touchpad {
+            joystick.add_touchpad(2);
+        }
         joystick
     }
 
@@ -926,16 +983,18 @@ impl Driver for PlayStation {
     fn open(&mut self, _: &dyn HidDevice, player: usize) {
         self.player = player;
         self.rumble = [0; 2];
+        self.light = None;
         self.last_report = None;
         self.light_state = LightState::Unknown;
         self.outbox.clear();
         // The first one is what turns on the long reports.
         self.send_effects(0);
-        if self.is_ps5 {
-            self.send_effects(PS5_LIGHT | PS5_PLAYER_LIGHTS);
-        } else {
-            self.send_effects(PS4_LIGHT);
-        }
+        self.show_player();
+    }
+
+    fn set_player(&mut self, _: &dyn HidDevice, player: usize) {
+        self.player = player;
+        self.show_player();
     }
 
     fn update(
@@ -979,6 +1038,33 @@ impl Driver for PlayStation {
                 }; 6],
             );
         }
+        Ok(())
+    }
+
+    fn can_set_light(&self) -> bool {
+        self.has_light && self.has_effects
+    }
+
+    fn set_light(&mut self, _: &dyn HidDevice, color: [u8; 3]) -> io::Result<()> {
+        self.light = Some(color);
+        self.send_effects(if self.is_ps5 { PS5_LIGHT } else { PS4_LIGHT });
+        Ok(())
+    }
+
+    /// The data is `DS4EffectsState_t` or `DS5EffectsState_t`.
+    fn send_effect(&mut self, _: &dyn HidDevice, data: &[u8]) -> io::Result<()> {
+        if !self.has_effects {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let (mut report, offset) = if self.is_ps5 {
+            self.ps5_frame()
+        } else {
+            self.ps4_frame(PS4_RUMBLE | PS4_LIGHT)
+        };
+        for (to, from) in report[offset..].iter_mut().zip(data) {
+            *to = *from;
+        }
+        self.outbox.push(self.finish(report));
         Ok(())
     }
 
@@ -1428,5 +1514,55 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn fingers_on_the_touchpad() {
+        // The first one at 960 and 460, the second one is not there.
+        let touches = [0x05, 0xc0, 0xc3, 0x1c, 0x80, 0, 0, 0];
+        for (id, report, height) in [
+            (DS4, ps4(&[(35, &touches)]), 920.0),
+            (DS5, ps5(&[(33, &touches)]), 1070.0),
+        ] {
+            let (joystick, _) = read(&info(id, Bus::Usb), &[report]);
+            let [first, second] = joystick.touchpads()[0][..] else {
+                panic!("not two fingers");
+            };
+            assert!(first.is_down && !second.is_down);
+            let position = (first.x, first.y, first.pressure);
+            assert_eq!(position, (0.5, 460.0 / height, 1.0));
+        }
+    }
+
+    #[test]
+    fn colors_and_raw_effects() {
+        let device = FakeDevice::default();
+        let mut driver = start(&info(DS4, Bus::Usb), &device).unwrap().driver;
+        driver.open(&device, 1);
+        driver.take_reports();
+        assert!(driver.can_set_light());
+        driver.set_light(&device, [1, 2, 3]).unwrap();
+        // The color stays when the player changes.
+        driver.set_player(&device, 2);
+        for report in driver.take_reports() {
+            assert_eq!(report[..9], [5, 2, 0, 0, 0, 0, 1, 2, 3]);
+        }
+        driver.send_effect(&device, &[9; 100]).unwrap();
+        let reports = driver.take_reports();
+        assert_eq!(reports[0][..5], [5, 3, 0, 0, 9]);
+        assert_eq!(reports[0].len(), 32);
+
+        let mut driver = start(&info(DS5, Bus::Usb), &device).unwrap().driver;
+        driver.set_light(&device, [1, 2, 3]).unwrap();
+        let reports = driver.take_reports();
+        assert_eq!(reports[0][..3], [2, 0, 0x04]);
+        assert_eq!(reports[0][45..48], [1, 2, 3]);
+
+        let bluetooth = info(DS5, Bus::Bluetooth);
+        let mut driver = start(&bluetooth, &device).unwrap().driver;
+        driver.send_effect(&device, &[4, 5, 6]).unwrap();
+        let report = driver.take_reports().remove(0);
+        assert_eq!(report[..7], [0x31, 0, 0x10, 4, 5, 6, 0]);
+        assert_eq!(report, with_checksum(report.clone(), 0xa2));
     }
 }

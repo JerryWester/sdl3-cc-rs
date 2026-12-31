@@ -101,6 +101,20 @@ pub(crate) trait Driver: Send {
         Ok(())
     }
 
+    fn can_set_light(&self) -> bool {
+        false
+    }
+
+    /// Sets the light to a color. Only called if there is one.
+    fn set_light(&mut self, _device: &dyn HidDevice, _color: [u8; 3]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Sends something that only this kind of controller understands.
+    fn send_effect(&mut self, _device: &dyn HidDevice, _data: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn can_rumble(&self) -> bool {
         false
     }
@@ -239,8 +253,23 @@ fn from_byte(value: u8) -> i16 {
     (i32::from(value) * 257 - 32768) as i16
 }
 
+/// The position of a finger from a controller that has the center at 0 and up
+/// as positive.
+fn touch_from_center(x: i16, y: i16, pressure: u16) -> [f32; 3] {
+    let part = |value: f32| value / 65536.0 + 0.5;
+    [
+        part(x.into()),
+        part(-f32::from(y)),
+        f32::from(pressure) / 32768.0,
+    ]
+}
+
 fn read_i16(data: &[u8], at: usize) -> i16 {
     i16::from_le_bytes([data[at], data[at + 1]])
+}
+
+fn read_u16(data: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([data[at], data[at + 1]])
 }
 
 /// `HIDAPI_RemapVal`.

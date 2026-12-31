@@ -35,7 +35,10 @@ is not the original, and SDL's authors have nothing to do with it.
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
 Buttons (those on the back too), sticks, triggers, rumble, gyroscope,
-accelerometer, battery and hotplug are there, as far as the controller has them.
+accelerometer, touchpads, battery, light and hotplug are there, as far as the
+controller has them. `Gamepad::send_effect` sends a controller what only its kind
+understands, such as the state of a DualSense's triggers. The 8BitDo controllers'
+lights can't be set, as in SDL.
 
 An **8BitDo Ultimate 2** has all its parts only in DInput mode or over
 Bluetooth. For DInput mode, hold B and Home while turning it on. In Xbox mode
@@ -49,11 +52,11 @@ is told to use another way.
 
 **Steam Controllers** work with a cable, over Bluetooth and through their
 dongles. The right touchpad of the one of 2015 is the right stick, and it can't
-rumble, as in SDL. Otherwise the touchpads are only buttons so far. Close Steam to
-use them, or start the program from Steam.
+rumble, as in SDL. Both touchpads of the one of 2026 tell where a finger is.
+Close Steam to use them, or start the program from Steam.
 
 **PS4 and PS5 controllers** work with a cable and over Bluetooth. The light shows
-which player it is. The touchpad is only a button so far. Over Bluetooth, the
+which player it is, until the program sets a color. Over Bluetooth, the
 controller is told to send its motion sensors too. Until it is turned off, other
 programs that don't know this can't read it.
 
@@ -99,7 +102,7 @@ loop {
 cargo run --example tester
 ```
 
-It shows what is pressed and rumbles with the triggers. Hold Back and Start
+It shows what is pressed, rumbles with the triggers and changes the light's color. Hold Back and Start
 (`-` and `+`) to end it with a report, which is in `controller-report.txt` too.
 
 ## How it differs from SDL

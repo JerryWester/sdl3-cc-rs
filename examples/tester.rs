@@ -10,9 +10,11 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use sdl3_cc_rs::{Axis, Button, Error, EventKind, Gamepad, GamepadId, Gamepads, Sensor};
+use sdl3_cc_rs::{Axis, Button, Error, EventKind, Finger, Gamepad, GamepadId, Gamepads, Sensor};
 
 const REPORT_FILE: &str = "controller-report.txt";
+/// What the light shows in turn.
+const COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]];
 static REPORT: Mutex<Option<File>> = Mutex::new(None);
 
 /// Prints the crate's messages, which tell why a controller is not found.
@@ -37,6 +39,10 @@ struct Seen {
     /// The lowest and highest value of each axis.
     axes: Vec<(Axis, i16, i16)>,
     sensor_events: u32,
+    /// How often a finger has touched or left each touchpad.
+    touches: Vec<u32>,
+    /// The touchpads and numbers of the fingers that touch now.
+    fingers: Vec<(usize, usize)>,
 }
 
 impl Seen {
@@ -46,7 +52,29 @@ impl Seen {
             buttons: Vec::new(),
             axes: Axis::ALL.iter().map(|&axis| (axis, 0, 0)).collect(),
             sensor_events: 0,
+            touches: Vec::new(),
+            fingers: Vec::new(),
         }
+    }
+}
+
+impl Seen {
+    /// Shows when a finger comes and when it leaves, but not each move.
+    fn touch(&mut self, touchpad: usize, finger: usize, state: Finger) {
+        let place = (touchpad, finger);
+        if self.fingers.contains(&place) == state.is_down {
+            return;
+        }
+        if state.is_down {
+            self.fingers.push(place);
+        } else {
+            self.fingers.retain(|&other| other != place);
+        }
+        if self.touches.len() <= touchpad {
+            self.touches.resize(touchpad + 1, 0);
+        }
+        self.touches[touchpad] += 1;
+        print_line(&format!("Touchpad {touchpad}, finger {finger}: {state:?}"));
     }
 }
 
@@ -150,6 +178,15 @@ fn run() -> Result<(), Error> {
                         seen.sensor_events += 1;
                     }
                 }
+                EventKind::Touch {
+                    touchpad,
+                    finger,
+                    state,
+                } => {
+                    if let Some(seen) = &mut seen {
+                        seen.touch(touchpad, finger, state);
+                    }
+                }
                 other => print_line(&format!("{other:?}")),
             }
         }
@@ -161,6 +198,10 @@ fn run() -> Result<(), Error> {
                 let strength = |axis| gamepad.axis(axis).max(0) as u16 * 2;
                 let (low, high) = (strength(Axis::LeftTrigger), strength(Axis::RightTrigger));
                 gamepad.rumble(low, high, Duration::from_secs(1))?;
+            }
+            if tick.is_multiple_of(100) && gamepad.can_set_light() {
+                let [red, green, blue] = COLORS[(tick / 100) as usize % COLORS.len()];
+                gamepad.set_light(red, green, blue)?;
             }
             if tick.is_multiple_of(10) {
                 show_state(gamepad);
@@ -190,11 +231,13 @@ fn describe(gamepad: &Gamepad) {
     ));
     print_line(&format!("  mapping {}", gamepad.mapping()));
     print_line(&format!(
-        "  rumble: {}, trigger rumble: {}, gyroscope: {}, accelerometer: {}",
+        "  rumble: {}, trigger rumble: {}, gyroscope: {}, accelerometer: {}, light: {}, touchpads: {}",
         yes_no(gamepad.can_rumble()),
         yes_no(gamepad.can_rumble_triggers()),
         yes_no(gamepad.has_sensor(Sensor::Gyroscope)),
         yes_no(gamepad.has_sensor(Sensor::Accelerometer)),
+        yes_no(gamepad.can_set_light()),
+        gamepad.touchpad_count(),
     ));
 }
 
@@ -219,6 +262,11 @@ fn show_state(gamepad: &Gamepad) {
     if let Some([x, y, z]) = gamepad.sensor(Sensor::Accelerometer) {
         line += &format!("  accel {x:+.1} {y:+.1} {z:+.1}");
     }
+    for touchpad in 0..gamepad.touchpad_count() {
+        for finger in gamepad.fingers(touchpad).iter().filter(|f| f.is_down) {
+            line += &format!("  touch {touchpad} {:.2} {:.2}", finger.x, finger.y);
+        }
+    }
     print!("\r{line:<100}");
     let _ = std::io::stdout().flush();
 }
@@ -237,4 +285,5 @@ fn report(gamepad: &Gamepad, seen: &Seen) {
         print_line(&format!("  {axis:?}: {min} to {max}"));
     }
     print_line(&format!("  sensor events: {}", seen.sensor_events));
+    print_line(&format!("  touches of each touchpad: {:?}", seen.touches));
 }

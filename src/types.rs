@@ -232,6 +232,20 @@ pub enum Sensor {
     RightAccelerometer,
 }
 
+/// A finger on a touchpad.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Finger {
+    /// Whether it touches. If not, the position is the last one that it had.
+    pub is_down: bool,
+    /// The position from 0 on the left to 1 on the right.
+    pub x: f32,
+    /// The position from 0 at the top to 1 at the bottom.
+    pub y: f32,
+    /// How hard it presses, from 0 to 1. This is always 1 on controllers that
+    /// can't tell.
+    pub pressure: f32,
+}
+
 /// What a battery does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PowerState {
