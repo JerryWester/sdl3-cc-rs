@@ -24,7 +24,7 @@ the tables below show.
 | Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
 | Linux | All controllers, as on Windows. Not tried on a real system yet |
 | macOS | Most controllers, see below. Not tried on a real system yet |
-| Browsers | Planned, `Gamepads::new` returns an error |
+| Browsers | All controllers that the browser knows. Tried in Chromium with simulated controllers, not with a real one yet |
 | SDL's other drivers, such as those for the Switch 2, the Wii and Nintendo's own GameCube adapter | Planned |
 
 | Controller | Tested with a real one |
@@ -100,6 +100,12 @@ them only in its GameController framework, which this doesn't use yet. Controlle
 without a driver of their own can't rumble there, and neither can the SHIELD and
 the Luna. SDL's 150 mappings for macOS tell what the buttons are.
 
+**In browsers** (`wasm32-unknown-unknown` with wasm-bindgen), the browser's Gamepad
+API reads all controllers. It has no motion sensors, no battery and none of the
+buttons on the back, and rumble only where the browser can do it. A controller
+shows up once one of its buttons has been pressed while the page is open. If the
+browser doesn't know a controller's buttons, SDL's mapping can have them wrong.
+
 Under Steam, controllers that Steam Input takes care of are left to it, as in
 SDL.
 
@@ -129,6 +135,9 @@ cargo run --example tester
 
 It shows what is pressed, rumbles with the triggers and changes the light's color. Hold Back and Start
 (`-` and `+`) to end it with a report, which is in `controller-report.txt` too.
+
+For browsers, `examples/web.html` is a page that does the same. Its first lines tell
+how to build it.
 
 ## How it differs from SDL
 

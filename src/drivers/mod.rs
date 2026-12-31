@@ -10,6 +10,7 @@ use crate::joystick::Joystick;
 use crate::models;
 use crate::types::{Battery, GamepadKind};
 
+pub(crate) mod browser;
 mod eightbitdo;
 pub(crate) mod evdev;
 mod flydigi;
@@ -197,6 +198,7 @@ pub(crate) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         Source::XInput(_) => return xinput::start(info, device),
         Source::DirectInput | Source::IoKit => return generic::start(info, device),
         Source::Evdev(_) => return evdev::start(info, device),
+        Source::Browser(_) => return browser::start(info, device),
     }
     let mut drivers = DRIVERS
         .iter()

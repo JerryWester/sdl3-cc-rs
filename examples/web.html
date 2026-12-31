@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!--
+To build it, with the target wasm32-unknown-unknown and wasm-bindgen-cli
+installed, then open target/web/web.html:
+
+cargo build --release --example web --target wasm32-unknown-unknown
+wasm-bindgen --target no-modules --no-typescript --out-dir target/web \
+    target/wasm32-unknown-unknown/release/examples/web.wasm
+python3 examples/web.py
+-->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>sdl3-cc-rs controller test</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #state { min-height: 5rem; font-weight: bold; }
+</style>
+<h1>Controller test</h1>
+<p>Press any button on the controller. Then press every button, move both sticks, and pull the
+triggers, which rumble. Copy the text below as the report.</p>
+<button id="copy">Copy the report</button>
+<pre id="state"></pre>
+<pre id="log"></pre>
+<!-- PROGRAM -->
+<script>
+  const log = document.getElementById("log");
+  const print = (text) => { log.textContent += text; };
+  document.getElementById("copy").addEventListener("click", () => {
+    navigator.clipboard.writeText(log.textContent);
+  });
+  print(`${navigator.userAgent}\n`);
+  const bytes = Uint8Array.from(atob(PROGRAM), (char) => char.charCodeAt(0));
+  wasm_bindgen({ module_or_path: bytes }).then(() => {
+    const tester = new wasm_bindgen.Tester();
+    const update = () => {
+      print(tester.update());
+      document.getElementById("state").textContent = tester.state();
+      requestAnimationFrame(update);
+    };
+    update();
+  }).catch((error) => print(`It has failed: ${error}\n`));
+</script>
+</html>

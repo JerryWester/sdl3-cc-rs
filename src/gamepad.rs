@@ -5,7 +5,7 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::drivers::{Driver, Start};
 use crate::hid::{Bus, HidDevice, HidInfo, Source};
@@ -13,7 +13,7 @@ use crate::joystick::{Change, Joystick};
 use crate::mapping::{Binding, Input, Mapping, MappingDb, Output, is_between};
 use crate::rumble::{Rules, Rumbler};
 use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, Finger, GamepadKind, Sensor};
-use crate::{Error, Event, EventKind, Guid, models, names};
+use crate::{Error, Event, EventKind, Guid, Instant, drivers, models, names};
 
 mod pair;
 
@@ -141,6 +141,7 @@ impl Gamepad {
         let (vendor_id, product_id) = (info.vendor_id, info.product_id);
         let ids = (vendor_id, product_id, info.version);
         let (manufacturer, product) = (&info.manufacturer, &info.product);
+        let mut name = names::device_name(vendor_id, product_id, manufacturer, product);
         let mut guid = match info.source {
             Source::Hid => Guid::new(info.bus, ids, manufacturer, product, Guid::DRIVER_HID),
             Source::XInput(subtype) => {
@@ -155,8 +156,12 @@ impl Gamepad {
                 Guid::new(bus, ids, manufacturer, product, 0)
             }
             Source::Evdev(bus) => Guid::new(info.bus, ids, manufacturer, product, 0).with_bus(bus),
+            Source::Browser(kind) if vendor_id != 0 && product_id != 0 => {
+                let guid = Guid::new(info.bus, ids, manufacturer, product, 0);
+                guid.with_bus(drivers::browser::guid_bus(kind))
+            }
+            Source::Browser(_) => Guid::new(info.bus, (0, 0, 0), "", &name, 0).with_bus(0),
         };
-        let mut name = names::device_name(vendor_id, product_id, manufacturer, product);
         if let Some(better) = start.name
             && better != name
         {

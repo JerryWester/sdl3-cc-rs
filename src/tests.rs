@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::drivers::browser;
 use crate::drivers::evdev::code::*;
 use crate::drivers::evdev::*;
 use crate::hid::Source;
@@ -1135,4 +1136,82 @@ fn macos_reads_other_controllers() {
     assert_eq!(pressed(&gamepads), [Button::South, Button::DpadUp]);
     let gamepad = gamepads.iter().next().unwrap();
     assert_eq!(gamepad.axis(Axis::LeftX), 32767);
+}
+
+/// One that a browser on Windows reads.
+fn browser_pad(id: &str, is_standard: bool, report: &[u8]) -> (Arc<FakeDevice>, Gamepads) {
+    let device = Arc::new(FakeDevice::default());
+    device.set_feature(&[0, 3]);
+    device.push(report);
+    let system = Arc::new(FakeSystem::default());
+    let info = browser::info("browser:0".to_owned(), id, is_standard, true, "Windows");
+    system.plug(info, &device);
+    (device, Gamepads::with_backend(Box::new(system)))
+}
+
+#[test]
+fn browsers_have_a_standard() {
+    let mut buttons = [(false, 0.0); 18];
+    let id = "8BitDo Ultimate 2 (STANDARD GAMEPAD Vendor: 2dc8 Product: 6012)";
+    let (device, mut gamepads) = browser_pad(id, true, &browser::encode(&buttons, &[0.0; 4]));
+    let gamepad = gamepads.iter().next().unwrap();
+    let guid = gamepad.guid().to_string();
+    assert!(guid.starts_with("0300"), "{guid}");
+    assert!(guid.ends_with("c82d00001260000000000085"));
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 0);
+    assert!(!gamepad.has_button(Button::LeftPaddle1));
+    for index in [0, 8, 10, 12, 15, 16] {
+        buttons[index] = (true, 1.0);
+    }
+    buttons[7] = (true, 0.5);
+    device.push(&browser::encode(&buttons, &[1.0, -1.0, 0.0, 0.5]));
+    gamepads.update_at(ms(1));
+    let mut expected = [
+        Button::South,
+        Button::Back,
+        Button::LeftStick,
+        Button::Guide,
+        Button::DpadUp,
+        Button::DpadRight,
+    ];
+    let mut pressed = pressed(&gamepads);
+    expected.sort_by_key(|&button| button as usize);
+    pressed.sort_by_key(|&button| button as usize);
+    assert_eq!(pressed, expected);
+    let gamepad = gamepads.iter().next().unwrap();
+    let axes = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY];
+    let axes = axes.map(|axis| gamepad.axis(axis));
+    assert_eq!(axes, [32767, -32767, 0, 16383]);
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 0);
+    assert!((16000..17000).contains(&gamepad.axis(Axis::RightTrigger)));
+
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    gamepad.rumble(1, 2, ms(100)).unwrap();
+    while device.written.lock().unwrap().is_empty() {
+        std::thread::yield_now();
+    }
+    gamepad.rumble_triggers(3, 4, ms(100)).unwrap();
+    drop(gamepads);
+    let written = device.written.lock().unwrap();
+    assert_eq!(written[0], [0, 1, 0, 2, 0, 0, 0, 0, 0]);
+    assert_eq!(*written.last().unwrap(), [0; 9]);
+}
+
+#[test]
+fn browsers_have_others_too() {
+    let buttons = [(false, 0.0); 12];
+    let mut axes = [0.0; 10];
+    axes[9] = 9.0 / 7.0;
+    let (device, mut gamepads) = browser_pad("Pad", false, &browser::encode(&buttons, &axes));
+    let guid = gamepads.iter().next().unwrap().guid().to_string();
+    assert!(guid.starts_with("0000"), "{guid}");
+    assert!(guid.ends_with("506164000000000000000005"), "{guid}");
+    axes[9] = -1.0;
+    device.push(&browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(1));
+    assert_eq!(pressed(&gamepads), [Button::DpadUp]);
+    // A report of something else.
+    device.push(&browser::encode(&[(true, 1.0); 3], &axes));
+    gamepads.update_at(ms(2));
+    assert_eq!(pressed(&gamepads), [Button::DpadUp]);
 }

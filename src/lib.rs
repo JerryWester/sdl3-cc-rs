@@ -6,7 +6,8 @@
 //! doesn't, such as the buttons on the back. The system reads the others: on
 //! Windows with XInput those that behave like an Xbox controller and with
 //! DirectInput the rest, on Linux with evdev all of them, and on macOS with
-//! IOKit all but Xbox controllers with a cable. On other systems
+//! IOKit all but Xbox controllers with a cable. In a browser, its Gamepad API
+//! reads all of them. On other systems
 //! [`Gamepads::new`] returns [`Error::UnsupportedPlatform`].
 //!
 //! ```no_run
@@ -34,7 +35,12 @@
 
 use std::fmt;
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// The standard library's has no clock in browsers.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use std::time::Instant;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use web_time::Instant;
 
 mod drivers;
 mod gamepad;
@@ -65,6 +71,8 @@ pub(crate) const PLATFORM: &str = if cfg!(windows) {
     "Windows"
 } else if cfg!(target_os = "macos") {
     "macOS"
+} else if cfg!(target_arch = "wasm32") {
+    "Emscripten"
 } else {
     "Linux"
 };
@@ -241,8 +249,9 @@ impl Gamepads {
     ///
     /// # Errors
     ///
-    /// [`Error::UnsupportedPlatform`] anywhere but on Windows, Linux and macOS, or
-    /// [`Error::Io`] if Windows doesn't tell about devices.
+    /// [`Error::UnsupportedPlatform`] anywhere but on Windows, Linux, macOS and
+    /// the main thread of a browser, or [`Error::Io`] if Windows doesn't tell
+    /// about devices.
     pub fn new() -> Result<Self> {
         Ok(Self::with_backend(hid::system_backend()?))
     }
@@ -576,7 +585,9 @@ impl Gamepads {
         }
         let paths = vec![info.path.clone()];
         // As in SDL, the device gets a moment to be ready.
-        std::thread::sleep(Duration::from_millis(10));
+        if !cfg!(target_arch = "wasm32") {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let device = match self.backend.open(&info.path) {
             Ok(device) => device,
             Err(err) => {

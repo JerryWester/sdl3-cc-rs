@@ -4,8 +4,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::Instant;
 use crate::hid::HidDevice;
 
 /// Lots of rumble must not keep reports from being read.
@@ -110,6 +111,13 @@ pub(crate) struct Rumbler(Arc<Shared>);
 impl Rumbler {
     /// Writes `data` soon.
     pub fn send(&self, device: &Arc<dyn HidDevice>, data: Vec<u8>, rules: Rules) {
+        if cfg!(target_arch = "wasm32") {
+            // Browsers have no such threads, and don't make anyone wait.
+            if let Err(err) = device.write(&data) {
+                log::debug!("could not send rumble: {err}");
+            }
+            return;
+        }
         let mut state = self.0.lock();
         if state.is_stopping {
             return;
