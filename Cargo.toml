@@ -1,0 +1,29 @@
+[package]
+name = "sdl3-cc-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Zlib AND BSD-3-Clause"
+description = "SDL3's game controller code ported to native Rust, without any C code or toolchain"
+repository = "https://github.com/JerryWester/sdl3-cc-rs"
+keywords = ["gamepad", "controller", "sdl", "input", "hid"]
+categories = ["game-development", "hardware-support"]
+
+[dependencies]
+log = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"

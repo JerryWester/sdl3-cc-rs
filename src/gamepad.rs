@@ -1,0 +1,678 @@
+//! One open controller, from SDL's `SDL_gamepad.c` and `SDL_joystick.c`.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::drivers::{Driver, Start};
+use crate::hid::{Bus, HidDevice, HidInfo};
+use crate::joystick::{Change, Joystick};
+use crate::mapping::{Binding, Input, Mapping, MappingDb, Output, is_between};
+use crate::rumble::Rumbler;
+use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, GamepadKind, Sensor};
+use crate::{Error, Event, EventKind, Guid, names};
+
+/// Some controllers stop when they aren't told again.
+const RUMBLE_RESEND: Duration = Duration::from_millis(2000);
+const MAX_RUMBLE: Duration = Duration::from_millis(0xffff);
+
+/// How long Guide stays pressed at least. Some controllers send press and
+/// release at once.
+const MIN_GUIDE: Duration = Duration::from_millis(250);
+
+/// Tells controllers apart for as long as they are connected. One that comes
+/// back has a new id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GamepadId(pub(crate) u32);
+
+impl fmt::Display for GamepadId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// The strengths of two motors and how long they stay.
+#[derive(Default)]
+struct RumbleState {
+    strengths: (u16, u16),
+    ends_at: Option<Duration>,
+    resend_at: Option<Duration>,
+}
+
+#[derive(Clone, Copy)]
+enum Motors {
+    Main,
+    Triggers,
+}
+
+/// A connected controller.
+pub struct Gamepad {
+    id: GamepadId,
+    info: HidInfo,
+    name: String,
+    guid: Guid,
+    device: Arc<dyn HidDevice>,
+    driver: Box<dyn Driver>,
+    joystick: Joystick,
+    mapping: Mapping,
+    /// The binding that each joystick axis has been in last.
+    last_axis_bindings: Vec<Option<Binding>>,
+    last_hats: Vec<u8>,
+    guide_pressed_at: Duration,
+    is_guide_release_late: bool,
+    rumbler: Rumbler,
+    main_rumble: RumbleState,
+    trigger_rumble: RumbleState,
+    /// When the time of all events starts.
+    epoch: Instant,
+}
+
+impl fmt::Debug for Gamepad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Gamepad")
+            .field("id", &self.id)
+            .field("name", &self.name())
+            .field("guid", &self.guid)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Gamepad {
+    pub(crate) fn new(
+        id: GamepadId,
+        mut info: HidInfo,
+        device: Arc<dyn HidDevice>,
+        start: Start,
+        mappings: &MappingDb,
+        rumbler: Rumbler,
+        epoch: Instant,
+    ) -> Self {
+        let (vendor_id, product_id) = (info.vendor_id, info.product_id);
+        let ids = (vendor_id, product_id, info.version);
+        let (manufacturer, product) = (&info.manufacturer, &info.product);
+        let mut guid = Guid::new(info.bus, ids, manufacturer, product, Guid::DRIVER_HID);
+        let mut name = names::device_name(vendor_id, product_id, manufacturer, product);
+        if let Some(better) = start.name
+            && better != name
+        {
+            guid = guid.with_name(better);
+            name = better.to_owned();
+        }
+        if let Some(serial) = start.serial {
+            info.serial = serial;
+        }
+        let joystick = start.driver.joystick();
+        let axes = joystick.axes().len();
+        let mut this = Self {
+            id,
+            info,
+            name,
+            guid,
+            device,
+            driver: start.driver,
+            last_axis_bindings: vec![None; axes],
+            last_hats: vec![0; joystick.hats().len()],
+            joystick,
+            mapping: mappings.get(guid),
+            guide_pressed_at: Duration::ZERO,
+            is_guide_release_late: false,
+            rumbler,
+            main_rumble: Default::default(),
+            trigger_rumble: Default::default(),
+            epoch,
+        };
+        this.set_trigger_rest();
+        this
+    }
+
+    /// Which one of the connected controllers this is.
+    pub fn id(&self) -> GamepadId {
+        self.id
+    }
+
+    /// The controller's name.
+    pub fn name(&self) -> &str {
+        match self.mapping.name.as_str() {
+            "*" | "" => &self.name,
+            name => name,
+        }
+    }
+
+    /// The family of the controller.
+    pub fn kind(&self) -> GamepadKind {
+        self.mapping.kind.unwrap_or_default()
+    }
+
+    /// The id of the model in SDL's mappings.
+    pub fn guid(&self) -> Guid {
+        self.guid
+    }
+
+    /// The USB vendor id.
+    pub fn vendor_id(&self) -> u16 {
+        self.info.vendor_id
+    }
+
+    /// The USB product id.
+    pub fn product_id(&self) -> u16 {
+        self.info.product_id
+    }
+
+    /// The release number of the product.
+    pub fn product_version(&self) -> u16 {
+        self.info.version
+    }
+
+    /// The serial number, if the controller tells it.
+    pub fn serial(&self) -> Option<&str> {
+        Some(self.info.serial.as_str()).filter(|serial| !serial.is_empty())
+    }
+
+    /// Where the system has the controller.
+    pub fn path(&self) -> &str {
+        &self.info.path
+    }
+
+    /// How the controller is connected.
+    pub fn bus(&self) -> Bus {
+        self.info.bus
+    }
+
+    /// The state of the battery, if the controller tells it.
+    pub fn battery(&self) -> Option<Battery> {
+        self.joystick.battery()
+    }
+
+    /// The controller without a mapping, with numbers for all parts.
+    pub fn joystick(&self) -> &Joystick {
+        &self.joystick
+    }
+
+    /// The mapping in use, as a line of SDL's `gamecontrollerdb.txt`.
+    pub fn mapping(&self) -> String {
+        let Mapping { name, fields, .. } = &self.mapping;
+        let mut line = format!("{},{name},{fields}", self.guid);
+        if !line.ends_with(',') {
+            line.push(',');
+        }
+        if !line.contains(",platform:") {
+            line += &format!("platform:{},", crate::PLATFORM);
+        }
+        line
+    }
+
+    /// Whether the controller has this button.
+    pub fn has_button(&self, button: Button) -> bool {
+        let mut bindings = self.mapping.bindings.iter();
+        bindings.any(|binding| binding.output == Output::Button(button))
+    }
+
+    /// Whether the button is pressed. `false` if there is no such button.
+    pub fn is_pressed(&self, button: Button) -> bool {
+        let bindings = self.mapping.bindings.iter();
+        let mut bindings = bindings.filter(|b| b.output == Output::Button(button));
+        bindings.any(|binding| match binding.input {
+            Input::Axis { axis, min, max } => self.joystick_axis(axis).is_some_and(|value| {
+                is_between(value, min, max) && Binding::is_pressed(value, min, max)
+            }),
+            _ => self.is_input_pressed(binding.input),
+        })
+    }
+
+    /// Whether the controller has this axis.
+    pub fn has_axis(&self, axis: Axis) -> bool {
+        let mut bindings = self.mapping.bindings.iter();
+        bindings.any(|binding| matches!(binding.output, Output::Axis { axis: a, .. } if a == axis))
+    }
+
+    /// The position of a stick or trigger, 0 if there is none. See [`Axis`]
+    /// for the range. This has no dead zone.
+    pub fn axis(&self, axis: Axis) -> i16 {
+        for binding in &self.mapping.bindings {
+            let Output::Axis { axis: a, min, max } = binding.output else {
+                continue;
+            };
+            if a != axis {
+                continue;
+            }
+            let value = match binding.input {
+                Input::Axis {
+                    axis,
+                    min: from_min,
+                    max: from_max,
+                } => match self.joystick_axis(axis) {
+                    Some(value) if is_between(value, from_min, from_max) => {
+                        Binding::scale(value, (from_min, from_max), (min, max))
+                    }
+                    _ => 0,
+                },
+                input if self.is_input_pressed(input) => max,
+                _ => 0,
+            };
+            // Another binding can have the other half of the axis.
+            if value != 0 && is_between(value, min, max) {
+                return clamp(value);
+            }
+        }
+        0
+    }
+
+    /// [`Gamepad::axis`] from -1 to 1, or from 0 to 1 for triggers.
+    pub fn axis_f32(&self, axis: Axis) -> f32 {
+        (f32::from(self.axis(axis)) / f32::from(i16::MAX)).max(-1.0)
+    }
+
+    fn joystick_axis(&self, axis: usize) -> Option<i32> {
+        self.joystick.axes().nth(axis).map(i32::from)
+    }
+
+    /// Whether a button or a hat's direction is pressed.
+    fn is_input_pressed(&self, input: Input) -> bool {
+        match input {
+            Input::Axis { .. } => false,
+            Input::Button(button) => self.joystick.buttons().get(button) == Some(&true),
+            Input::Hat { hat, mask } => {
+                let hat = self.joystick.hats().get(hat);
+                hat.is_some_and(|value| value & mask != 0)
+            }
+        }
+    }
+
+    /// What is printed on one of the four main buttons. `None` for others.
+    pub fn label(&self, button: Button) -> Option<ButtonLabel> {
+        let style = self.mapping.face_style;
+        style
+            .unwrap_or_else(|| FaceStyle::of_kind(self.kind()))
+            .label(button)
+    }
+
+    /// Whether the controller has this sensor.
+    pub fn has_sensor(&self, sensor: Sensor) -> bool {
+        self.sensor_rate(sensor).is_some()
+    }
+
+    /// How many values a sensor sends in a second, if there is one.
+    pub fn sensor_rate(&self, sensor: Sensor) -> Option<f32> {
+        self.joystick.sensor_rate(sensor)
+    }
+
+    /// Turns a sensor on or off. They are off at first, because they make many
+    /// events.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the controller lacks it.
+    pub fn set_sensor_enabled(&mut self, sensor: Sensor, is_enabled: bool) -> Result<(), Error> {
+        if self.joystick.enable_sensor(sensor, is_enabled) {
+            Ok(())
+        } else {
+            Err(Error::Unsupported)
+        }
+    }
+
+    /// The last value of a sensor, `None` if it is off or there is none. See
+    /// [`Sensor`] for what the values mean.
+    pub fn sensor(&self, sensor: Sensor) -> Option<[f32; 3]> {
+        self.joystick.sensor_data(sensor)
+    }
+
+    /// Whether [`Gamepad::rumble`] works.
+    pub fn can_rumble(&self) -> bool {
+        self.driver.can_rumble()
+    }
+
+    /// Whether [`Gamepad::rumble_triggers`] works.
+    pub fn can_rumble_triggers(&self) -> bool {
+        self.driver.can_rumble_triggers()
+    }
+
+    /// Shakes the controller, or stops it with two zeros.
+    ///
+    /// `low_frequency` is the strength of the large motor on the left and
+    /// `high_frequency` of the small one on the right. The rumble ends after
+    /// `duration`, at most 65.5 seconds. With `None` it stays until the next
+    /// call.
+    ///
+    /// Both need [`Gamepads::update`](crate::Gamepads::update) to be called
+    /// meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the controller can't.
+    pub fn rumble(
+        &mut self,
+        low_frequency: u16,
+        high_frequency: u16,
+        duration: impl Into<Option<Duration>>,
+    ) -> Result<(), Error> {
+        let strengths = (low_frequency, high_frequency);
+        self.start_rumble(
+            Motors::Main,
+            strengths,
+            duration.into(),
+            self.epoch.elapsed(),
+        )
+    }
+
+    /// Shakes the triggers, as [`Gamepad::rumble`] does with the controller.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the controller can't. Few can.
+    pub fn rumble_triggers(
+        &mut self,
+        left: u16,
+        right: u16,
+        duration: impl Into<Option<Duration>>,
+    ) -> Result<(), Error> {
+        let now = self.epoch.elapsed();
+        self.start_rumble(Motors::Triggers, (left, right), duration.into(), now)
+    }
+
+    fn rumble_state(&mut self, motors: Motors) -> &mut RumbleState {
+        match motors {
+            Motors::Main => &mut self.main_rumble,
+            Motors::Triggers => &mut self.trigger_rumble,
+        }
+    }
+
+    fn send_rumble(&mut self, motors: Motors, (a, b): (u16, u16)) -> Result<(), Error> {
+        let report = match motors {
+            Motors::Main => self.driver.rumble(a, b),
+            Motors::Triggers => self.driver.rumble_triggers(a, b),
+        };
+        self.rumbler
+            .send(&self.device, report.ok_or(Error::Unsupported)?);
+        Ok(())
+    }
+
+    /// `SDL_RumbleJoystick`.
+    fn start_rumble(
+        &mut self,
+        motors: Motors,
+        strengths: (u16, u16),
+        duration: Option<Duration>,
+        now: Duration,
+    ) -> Result<(), Error> {
+        let can_rumble = match motors {
+            Motors::Main => self.can_rumble(),
+            Motors::Triggers => self.can_rumble_triggers(),
+        };
+        if !can_rumble {
+            return Err(Error::Unsupported);
+        }
+        if strengths != self.rumble_state(motors).strengths {
+            self.send_rumble(motors, strengths)?;
+            self.rumble_state(motors).resend_at = Some(now + RUMBLE_RESEND);
+        }
+        let state = self.rumble_state(motors);
+        state.strengths = strengths;
+        if strengths == (0, 0) {
+            state.ends_at = None;
+            state.resend_at = None;
+        } else {
+            state.ends_at = duration.map(|duration| now + duration.min(MAX_RUMBLE));
+        }
+        Ok(())
+    }
+
+    fn update_rumble(&mut self, motors: Motors, now: Duration) {
+        let state = self.rumble_state(motors);
+        let strengths = state.strengths;
+        let result = if state.ends_at.is_some_and(|time| now >= time) {
+            self.start_rumble(motors, (0, 0), None, now)
+        } else if state.resend_at.is_some_and(|time| now >= time) {
+            state.resend_at = Some(now + RUMBLE_RESEND);
+            self.send_rumble(motors, strengths)
+        } else {
+            return;
+        };
+        if let Err(err) = result {
+            log::debug!("could not update rumble: {err}");
+        }
+    }
+
+    pub(crate) fn stop_rumble(&mut self) {
+        for motors in [Motors::Main, Motors::Triggers] {
+            if self.rumble_state(motors).strengths != (0, 0) {
+                let _ = self.start_rumble(motors, (0, 0), None, Duration::ZERO);
+            }
+        }
+    }
+
+    pub(crate) fn set_accepts_input(&mut self, accepts_input: bool) {
+        self.joystick.accepts_input = accepts_input;
+    }
+
+    /// Reads the controller. An error means that it is gone.
+    pub(crate) fn update(&mut self, now: Duration, events: &mut Events) -> io::Result<()> {
+        let result = self.driver.update(&*self.device, &mut self.joystick);
+        self.handle_changes(now, events);
+        result?;
+        if self.is_guide_release_late && now >= self.guide_pressed_at + MIN_GUIDE {
+            self.release_guide(now, events);
+        }
+        self.update_rumble(Motors::Main, now);
+        self.update_rumble(Motors::Triggers, now);
+        Ok(())
+    }
+
+    /// Lets go of everything, for a controller that is gone.
+    pub(crate) fn disconnect(&mut self, now: Duration, events: &mut Events) {
+        self.joystick.recenter();
+        self.handle_changes(now, events);
+        if self.is_guide_release_late {
+            self.release_guide(now, events);
+        }
+    }
+
+    /// Takes the mapping from `mappings`. Returns whether it is another one.
+    pub(crate) fn remap(
+        &mut self,
+        mappings: &MappingDb,
+        now: Duration,
+        events: &mut Events,
+    ) -> bool {
+        let mapping = mappings.get(self.guid);
+        if mapping == self.mapping {
+            return false;
+        }
+        // Nothing may stay pressed that the new mapping has elsewhere.
+        self.disconnect(now, events);
+        self.mapping = mapping;
+        self.last_axis_bindings.fill(None);
+        self.set_trigger_rest();
+        true
+    }
+
+    fn set_trigger_rest(&mut self) {
+        for binding in &self.mapping.bindings {
+            if let Binding {
+                input: Input::Axis { axis, min, .. },
+                output: Output::Axis { axis: output, .. },
+            } = binding
+                && output.is_trigger()
+            {
+                self.joystick.set_axis_rest(*axis, clamp(*min));
+            }
+        }
+    }
+
+    fn handle_changes(&mut self, now: Duration, events: &mut Events) {
+        for change in self.joystick.take_changes() {
+            let raw = match change {
+                Change::Axis { axis, value } => EventKind::RawAxis { axis, value },
+                Change::Button { button, is_down } => EventKind::RawButton {
+                    button,
+                    pressed: is_down,
+                },
+                Change::Hat { hat, value } => EventKind::RawHat { hat, value },
+                Change::Sensor {
+                    sensor,
+                    data,
+                    sensor_time,
+                } => {
+                    let kind = EventKind::Sensor {
+                        sensor,
+                        data,
+                        sensor_time,
+                    };
+                    events.push(self.id, now, kind);
+                    continue;
+                }
+                Change::Battery(battery) => {
+                    events.push(self.id, now, EventKind::Battery(battery));
+                    continue;
+                }
+            };
+            if events.has_raw {
+                events.push(self.id, now, raw);
+            }
+            match change {
+                Change::Axis { axis, value } => self.handle_axis(axis, value, now, events),
+                Change::Button { button, is_down } => {
+                    self.handle_button(button, is_down, now, events);
+                }
+                Change::Hat { hat, value } => self.handle_hat(hat, value, now, events),
+                Change::Sensor { .. } | Change::Battery(_) => {}
+            }
+        }
+    }
+
+    /// `HandleJoystickAxis`.
+    fn handle_axis(&mut self, axis: usize, value: i16, now: Duration, events: &mut Events) {
+        let value = i32::from(value);
+        let mut bindings = self.mapping.bindings.iter().copied();
+        let binding = bindings.find(|binding| {
+            matches!(binding.input, Input::Axis { axis: a, min, max }
+                if a == axis && is_between(value, min, max))
+        });
+        let Some(last) = self.last_axis_bindings.get_mut(axis) else {
+            return;
+        };
+        if let Some(last) = std::mem::replace(last, binding)
+            && !binding.is_some_and(|binding| binding.output.is_same_part(&last.output))
+        {
+            self.reset(last.output, now, events);
+        }
+        let Some(Binding {
+            input: Input::Axis { min, max, .. },
+            output,
+        }) = binding
+        else {
+            return;
+        };
+        match output {
+            Output::Axis {
+                axis,
+                min: to_min,
+                max: to_max,
+            } => {
+                let value = Binding::scale(value, (min, max), (to_min, to_max));
+                self.send_axis(axis, value, now, events);
+            }
+            Output::Button(button) => {
+                self.send_button(button, Binding::is_pressed(value, min, max), now, events);
+            }
+        }
+    }
+
+    /// `HandleJoystickButton`.
+    fn handle_button(&mut self, button: usize, is_down: bool, now: Duration, events: &mut Events) {
+        let mut bindings = self.mapping.bindings.iter();
+        let binding = bindings.find(|binding| binding.input == Input::Button(button));
+        match binding.map(|binding| binding.output) {
+            Some(Output::Axis { axis, min, max }) => {
+                self.send_axis(axis, if is_down { max } else { min }, now, events);
+            }
+            Some(Output::Button(button)) => self.send_button(button, is_down, now, events),
+            None => {}
+        }
+    }
+
+    /// `HandleJoystickHat`.
+    fn handle_hat(&mut self, hat: usize, value: u8, now: Duration, events: &mut Events) {
+        let Some(last) = self.last_hats.get_mut(hat) else {
+            return;
+        };
+        let changed = std::mem::replace(last, value) ^ value;
+        for index in 0..self.mapping.bindings.len() {
+            let Binding { input, output } = self.mapping.bindings[index];
+            let Input::Hat { hat: h, mask } = input else {
+                continue;
+            };
+            if h != hat || changed & mask == 0 {
+                continue;
+            }
+            match output {
+                _ if value & mask == 0 => self.reset(output, now, events),
+                Output::Axis { axis, max, .. } => self.send_axis(axis, max, now, events),
+                Output::Button(button) => self.send_button(button, true, now, events),
+            }
+        }
+    }
+
+    fn reset(&mut self, output: Output, now: Duration, events: &mut Events) {
+        match output {
+            Output::Axis { axis, .. } => self.send_axis(axis, 0, now, events),
+            Output::Button(button) => self.send_button(button, false, now, events),
+        }
+    }
+
+    fn send_axis(&mut self, axis: Axis, value: i32, now: Duration, events: &mut Events) {
+        let value = clamp(value);
+        events.push(self.id, now, EventKind::Axis { axis, value });
+    }
+
+    fn send_button(&mut self, button: Button, pressed: bool, now: Duration, events: &mut Events) {
+        if button == Button::Guide {
+            if pressed {
+                self.guide_pressed_at = now;
+                if self.is_guide_release_late {
+                    // It counts as still pressed.
+                    return;
+                }
+            } else {
+                if now < self.guide_pressed_at + MIN_GUIDE {
+                    self.is_guide_release_late = true;
+                    return;
+                }
+                self.is_guide_release_late = false;
+            }
+        }
+        events.push(self.id, now, EventKind::Button { button, pressed });
+    }
+
+    fn release_guide(&mut self, now: Duration, events: &mut Events) {
+        self.is_guide_release_late = false;
+        let kind = EventKind::Button {
+            button: Button::Guide,
+            pressed: false,
+        };
+        events.push(self.id, now, kind);
+    }
+}
+
+fn clamp(value: i32) -> i16 {
+    value.clamp(i16::MIN.into(), i16::MAX.into()) as i16
+}
+
+/// The events that the program has not read yet.
+#[derive(Debug, Default)]
+pub(crate) struct Events {
+    pub queue: VecDeque<Event>,
+    /// Whether to have events for the joystick's parts too.
+    pub has_raw: bool,
+}
+
+impl Events {
+    pub fn push(&mut self, gamepad: GamepadId, time: Duration, kind: EventKind) {
+        self.queue.push_back(Event {
+            gamepad,
+            time,
+            kind,
+        });
+    }
+}

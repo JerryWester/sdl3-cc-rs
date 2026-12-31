@@ -1,0 +1,193 @@
+//! Access to HID devices, SDL's `src/hidapi`.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[cfg(windows)]
+mod windows;
+
+/// How a controller is connected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Bus {
+    /// The system does not say.
+    #[default]
+    Unknown,
+    /// A cable or a USB dongle.
+    Usb,
+    /// Bluetooth, both classic and low energy.
+    Bluetooth,
+}
+
+/// What enumeration tells about a HID device.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HidInfo {
+    pub path: String,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    /// The device's release number.
+    pub version: u16,
+    pub serial: String,
+    pub manufacturer: String,
+    pub product: String,
+    pub bus: Bus,
+}
+
+/// The largest report of any supported controller, `USB_PACKET_LENGTH`.
+pub(crate) const PACKET_LENGTH: usize = 64;
+
+/// An open device. Reading and writing can happen on different threads.
+pub(crate) trait HidDevice: Send + Sync {
+    /// Reads one input report. The first byte is the report id if the device
+    /// uses ids. `Ok(0)` means that none came within `timeout`.
+    fn read(&self, data: &mut [u8], timeout: Duration) -> io::Result<usize>;
+
+    /// Writes an output report. The first byte is the report id.
+    fn write(&self, data: &[u8]) -> io::Result<()>;
+
+    /// Reads the feature report whose id is in the first byte of `data`.
+    fn feature_report(&self, data: &mut [u8]) -> io::Result<usize>;
+}
+
+/// The HID devices of the system.
+pub(crate) trait HidBackend: Send {
+    /// The game controllers that are present.
+    fn enumerate(&self) -> io::Result<Vec<HidInfo>>;
+
+    fn open(&self, path: &str) -> io::Result<Arc<dyn HidDevice>>;
+
+    /// A number that changes whenever devices come or go.
+    fn change_count(&self) -> u32;
+}
+
+/// The backend of this platform.
+pub(crate) fn system_backend() -> crate::Result<Box<dyn HidBackend>> {
+    #[cfg(windows)]
+    {
+        Ok(Box::new(windows::WindowsHid::new()?))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(crate::Error::UnsupportedPlatform)
+    }
+}
+
+/// Whether SDL would look at a device with this usage at all
+/// (`SDL_HIDAPI_ShouldIgnoreDevice`). A usage page of 0 is an unknown one.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_controller_usage(usage_page: u16, usage: u16) -> bool {
+    const GENERIC_DESKTOP: u16 = 0x01;
+    const JOYSTICK: u16 = 0x04;
+    const GAMEPAD: u16 = 0x05;
+    const MULTI_AXIS_CONTROLLER: u16 = 0x08;
+    usage_page == 0
+        || (usage_page == GENERIC_DESKTOP
+            && matches!(usage, JOYSTICK | GAMEPAD | MULTI_AXIS_CONTROLLER))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboards_and_mice_are_no_controllers() {
+        assert!(is_controller_usage(1, 5));
+        assert!(is_controller_usage(1, 4));
+        assert!(is_controller_usage(0, 0));
+        assert!(!is_controller_usage(1, 6));
+        assert!(!is_controller_usage(1, 2));
+        assert!(!is_controller_usage(0xff00, 5));
+    }
+}
+
+/// Devices for tests, which only say what the tests tell them to.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    use super::*;
+
+    #[derive(Default)]
+    pub struct FakeDevice {
+        reports: Mutex<VecDeque<Vec<u8>>>,
+        feature: Mutex<Vec<u8>>,
+        pub written: Mutex<Vec<Vec<u8>>>,
+        pub is_gone: AtomicBool,
+    }
+
+    impl FakeDevice {
+        pub fn push(&self, report: &[u8]) {
+            self.reports.lock().unwrap().push_back(report.to_vec());
+        }
+
+        pub fn set_feature(&self, report: &[u8]) {
+            *self.feature.lock().unwrap() = report.to_vec();
+        }
+    }
+
+    impl HidDevice for FakeDevice {
+        fn read(&self, data: &mut [u8], _: Duration) -> io::Result<usize> {
+            if self.is_gone.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let Some(report) = self.reports.lock().unwrap().pop_front() else {
+                return Ok(0);
+            };
+            data[..report.len()].copy_from_slice(&report);
+            Ok(report.len())
+        }
+
+        fn write(&self, data: &[u8]) -> io::Result<()> {
+            self.written.lock().unwrap().push(data.to_vec());
+            Ok(())
+        }
+
+        fn feature_report(&self, data: &mut [u8]) -> io::Result<usize> {
+            let feature = self.feature.lock().unwrap();
+            data[..feature.len()].copy_from_slice(&feature);
+            Ok(feature.len())
+        }
+    }
+
+    #[derive(Default)]
+    pub struct FakeSystem {
+        pub devices: Mutex<Vec<(HidInfo, Arc<FakeDevice>)>>,
+        pub count: AtomicU32,
+        pub opened: AtomicU32,
+    }
+
+    impl FakeSystem {
+        pub fn plug(&self, info: HidInfo, device: &Arc<FakeDevice>) {
+            self.devices.lock().unwrap().push((info, device.clone()));
+            self.count.fetch_add(1, Ordering::Relaxed);
+        }
+
+        pub fn unplug(&self, path: &str) {
+            let mut devices = self.devices.lock().unwrap();
+            devices.retain(|(info, _)| info.path != path);
+            self.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl HidBackend for Arc<FakeSystem> {
+        fn enumerate(&self) -> io::Result<Vec<HidInfo>> {
+            let devices = self.devices.lock().unwrap();
+            Ok(devices.iter().map(|(info, _)| info.clone()).collect())
+        }
+
+        fn open(&self, path: &str) -> io::Result<Arc<dyn HidDevice>> {
+            self.opened.fetch_add(1, Ordering::Relaxed);
+            let devices = self.devices.lock().unwrap();
+            let device = devices.iter().find(|(info, _)| info.path == path);
+            let (_, device) = device.ok_or(io::ErrorKind::NotFound)?;
+            Ok(device.clone())
+        }
+
+        fn change_count(&self) -> u32 {
+            self.count.load(Ordering::Relaxed)
+        }
+    }
+}
