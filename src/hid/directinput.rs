@@ -264,22 +264,27 @@ impl Device {
         Ok(from_wide(&text))
     }
 
-    /// The vendor and product.
-    fn ids(&self) -> io::Result<(u16, u16)> {
+    fn number(&self, property: usize) -> io::Result<u32> {
         let mut data = DIPROPDWORD {
             diph: property_header(size_of::<DIPROPDWORD>(), None),
             dwData: 0,
         };
-        // SAFETY: The property has this type.
+        // SAFETY: The properties that are read like this have this type.
         let result = unsafe {
             (self.methods().get_property)(
                 self.this(),
-                property_name(PROPERTY_IDS),
+                property_name(property),
                 (&raw mut data).cast(),
             )
         };
         check("GetProperty", result)?;
-        Ok((data.dwData as u16, (data.dwData >> 16) as u16))
+        Ok(data.dwData)
+    }
+
+    /// The vendor and product.
+    fn ids(&self) -> io::Result<(u16, u16)> {
+        let ids = self.number(PROPERTY_IDS)?;
+        Ok((ids as u16, (ids >> 16) as u16))
     }
 
     fn set_number(&self, property: usize, object: Option<u32>, value: u32) -> HRESULT {
@@ -1017,7 +1022,6 @@ mod tests {
         let Ok(keyboard) = directinput.create_device(&SYSTEM_KEYBOARD) else {
             return;
         };
-        assert!(!keyboard.text(PROPERTY_PRODUCT_NAME).unwrap().is_empty());
         let mut capabilities = DIDEVCAPS {
             dwSize: size_of::<DIDEVCAPS>() as u32,
             ..Default::default()
@@ -1032,6 +1036,8 @@ mod tests {
         assert!(!parts.is_empty());
         let result = keyboard.set_number(PROPERTY_BUFFER_SIZE, None, 8);
         assert!(result >= 0, "{result:#x}");
+        // Only controllers have a name, path and ids to read.
+        assert_eq!(keyboard.number(PROPERTY_BUFFER_SIZE).unwrap(), 8);
         assert!(keyboard.set_data_format() >= 0);
         // Without force feedback this has to fail, but not to crash.
         assert!(keyboard.send_command(DISFFC_RESET) < 0);
