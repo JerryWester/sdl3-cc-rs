@@ -8,10 +8,14 @@ use crate::ids::{FLYDIGI_CONTROLLERS, VENDOR_VALVE};
 
 #[cfg(windows)]
 mod directinput;
+#[cfg(any(target_os = "macos", test))]
+mod elements;
 #[cfg(target_os = "linux")]
 mod evdev;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -45,6 +49,8 @@ pub(crate) enum Source {
     /// Linux's evdev. This has the kind of connection, one of `BUS_*`. The
     /// reports are those of `drivers::evdev`.
     Evdev(u16),
+    /// macOS's IOKit. The reports are those of `drivers::generic`.
+    IoKit,
 }
 
 /// What enumeration tells about a HID device.
@@ -106,7 +112,11 @@ pub(crate) fn system_backend() -> crate::Result<Box<dyn HidBackend>> {
     {
         Ok(Box::new(linux::LinuxHid::new()))
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(macos::MacHid::new()))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Err(crate::Error::UnsupportedPlatform)
     }
@@ -114,7 +124,10 @@ pub(crate) fn system_backend() -> crate::Result<Box<dyn HidBackend>> {
 
 /// Whether SDL would look at a device with this usage at all
 /// (`SDL_HIDAPI_ShouldIgnoreDevice`). A usage page of 0 is an unknown one.
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 pub(crate) fn is_controller_usage(id: (u16, u16), usage_page: u16, usage: u16) -> bool {
     const GENERIC_DESKTOP: u16 = 0x01;
     const MOUSE: u16 = 0x02;

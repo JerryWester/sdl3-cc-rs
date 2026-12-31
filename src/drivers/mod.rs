@@ -20,12 +20,14 @@ mod playstation;
 mod ps3;
 mod shield;
 pub(crate) mod sinput;
+mod sixaxis;
 mod stadia;
 mod steam;
 mod steam_deck;
 mod steam_hori;
 mod steam_triton;
 pub(crate) mod switch;
+mod xbox;
 pub(crate) mod xinput;
 mod zuiki;
 
@@ -163,10 +165,11 @@ type IsSupportedFn = fn(&HidInfo) -> bool;
 /// `None` if the device turns out to be something else.
 type StartFn = fn(&HidInfo, &dyn HidDevice) -> Option<Start>;
 
-const DRIVERS: [(IsSupportedFn, StartFn); 15] = [
+const DRIVERS: [(IsSupportedFn, StartFn); 17] = [
     (gamecube::is_supported, gamecube::start),
     (luna::is_supported, luna::start),
     (shield::is_supported, shield::start),
+    (sixaxis::is_supported, sixaxis::start),
     (ps3::is_supported, ps3::start),
     (playstation::is_supported, playstation::start),
     (stadia::is_supported, stadia::start),
@@ -179,6 +182,7 @@ const DRIVERS: [(IsSupportedFn, StartFn); 15] = [
     (flydigi::is_supported, flydigi::start),
     (sinput::is_supported, sinput::start),
     (zuiki::is_supported, zuiki::start),
+    (xbox::is_supported, xbox::start),
 ];
 
 /// Whether one of the drivers may know this controller.
@@ -191,7 +195,7 @@ pub(crate) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
     match info.source {
         Source::Hid => {}
         Source::XInput(_) => return xinput::start(info, device),
-        Source::DirectInput => return generic::start(info, device),
+        Source::DirectInput | Source::IoKit => return generic::start(info, device),
         Source::Evdev(_) => return evdev::start(info, device),
     }
     let mut drivers = DRIVERS

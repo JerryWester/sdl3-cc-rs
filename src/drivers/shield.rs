@@ -10,6 +10,9 @@ use crate::ids::*;
 use crate::joystick::Joystick;
 use crate::types::{Battery, Button, PowerState};
 
+/// On macOS each report hangs for seconds, so SDL sends none.
+const CAN_WRITE: bool = !cfg!(all(target_os = "macos", not(test)));
+
 /// The button 11 is for sharing, but SDL has it as Guide.
 const TOUCHPAD: usize = 12;
 const MINUS: usize = 13;
@@ -133,6 +136,9 @@ impl Shield {
     }
 
     fn ask(&mut self, command: u8) {
+        if !CAN_WRITE {
+            return;
+        }
         let report = self.command(command, &[]);
         self.outbox.push(report);
     }
@@ -211,7 +217,7 @@ impl Driver for Shield {
         let Some((&command, payload)) = data.split_first() else {
             return Err(io::ErrorKind::Unsupported.into());
         };
-        if payload.len() > COMMAND_LENGTH - 3 {
+        if !CAN_WRITE || payload.len() > COMMAND_LENGTH - 3 {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let report = self.command(command, payload);
@@ -220,7 +226,7 @@ impl Driver for Shield {
     }
 
     fn can_rumble(&self) -> bool {
-        true
+        CAN_WRITE
     }
 
     fn rumble(&mut self, low: u16, high: u16) -> Option<Vec<u8>> {

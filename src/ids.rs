@@ -45,7 +45,26 @@ pub const SAITEK_CYBORG_V3: (u16, u16) = (0x06a3, 0xf622);
 pub const SWITCH_RETRO_CONTROLLER: (u16, u16) = (0x2563, 0x0575);
 
 pub const VENDOR_MICROSOFT: u16 = 0x045e;
+/// Those of 2016 and later, which can do Bluetooth.
+pub const XBOX_ONE_BLUETOOTH: [(u16, u16); 8] = [
+    (VENDOR_MICROSOFT, 0x02e0),
+    (VENDOR_MICROSOFT, 0x02fd),
+    (VENDOR_MICROSOFT, 0x0b20),
+    (VENDOR_MICROSOFT, 0x0b05),
+    (VENDOR_MICROSOFT, 0x0b22),
+    // The Adaptive Controller.
+    (VENDOR_MICROSOFT, 0x0b0c),
+    (VENDOR_MICROSOFT, 0x0b21),
+    XBOX_SERIES_BLUETOOTH,
+];
+pub const XBOX_ELITE_2_BLUETOOTH: [(u16, u16); 2] =
+    [(VENDOR_MICROSOFT, 0x0b05), (VENDOR_MICROSOFT, 0x0b22)];
+pub const XBOX_SERIES_BLUETOOTH: (u16, u16) = (VENDOR_MICROSOFT, 0x0b13);
+pub const XBOX_360_WIRED: (u16, u16) = (VENDOR_MICROSOFT, 0x028e);
 pub const VENDOR_SONY: u16 = 0x054c;
+/// The DualShock 3 and the Sixaxis.
+pub const DS3: (u16, u16) = (VENDOR_SONY, 0x0268);
+pub const SHANWAN_DS3: (u16, u16) = (0x2563, 0x0523);
 pub const VENDOR_NACON_ALT: u16 = 0x3285;
 pub const VENDOR_PDP: u16 = 0x0e6f;
 pub const VENDOR_RAZER: u16 = 0x1532;

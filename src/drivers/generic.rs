@@ -1,8 +1,8 @@
-//! Controllers of any other kind, which Windows reads with DirectInput. From
-//! SDL's `SDL_dinputjoystick.c`.
+//! Controllers of any other kind, which Windows reads with DirectInput and
+//! macOS with IOKit. From SDL's `SDL_dinputjoystick.c`.
 //!
-//! DirectInput has no reports. `hid::directinput` makes some, so that these
-//! controllers can be treated as all others. Each report is one change: what
+//! Neither of them has reports for this. `hid::directinput` and `hid::macos`
+//! make some, so that these controllers can be treated as all others. Each report is one change: what
 //! kind of part it is, its number, and the new value as an `u16`.
 
 use std::io;

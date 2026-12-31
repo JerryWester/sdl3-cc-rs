@@ -842,6 +842,8 @@ fn pressed(gamepads: &Gamepads) -> Vec<Button> {
     buttons.filter(|&one| gamepad.is_pressed(one)).collect()
 }
 
+// SDL's mappings for macOS have this one with other buttons.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn linux_reads_xbox_controllers() {
     let device = evdev_device(&XPAD_KEYS, &xpad_axes());
@@ -1099,4 +1101,38 @@ fn linux_helps_out_while_a_device_is_not_allowed() {
     system.count.fetch_add(1, Ordering::Relaxed);
     gamepads.update_at(ms(2));
     assert_eq!(paths(&gamepads), ["one"]);
+}
+
+/// What `hid::macos` makes of one that has no driver here.
+#[test]
+fn macos_reads_other_controllers() {
+    let device = Arc::new(FakeDevice::default());
+    device.set_feature(&[0, 6, 12, 1, 0]);
+    let info = HidInfo {
+        path: "IOKit:1".to_owned(),
+        vendor_id: 0x1234,
+        product_id: 0x5678,
+        product: "Pad".to_owned(),
+        bus: Bus::Bluetooth,
+        source: Source::IoKit,
+        ..Default::default()
+    };
+    let system = Arc::new(FakeSystem::default());
+    system.plug(info, &device);
+    let mut gamepads = Gamepads::with_backend(Box::new(system));
+    let gamepad = gamepads.iter().next().unwrap();
+    // As SDL does, whatever the connection is.
+    let guid = gamepad.guid().to_string();
+    assert!(guid.starts_with("0300"), "{guid}");
+    assert!(guid.ends_with("341200007856000000000000"), "{guid}");
+    assert!(!gamepad.has_mapping());
+    let mapping = format!("{guid},Pad,a:b1,leftx:a2,dpup:h0.1,");
+    gamepads.add_mapping(&mapping).unwrap();
+    device.push(&[1, 1, 1, 0]);
+    device.push(&[0, 2, 0xff, 0x7f]);
+    device.push(&[2, 0, 0, 0]);
+    gamepads.update_at(ms(1));
+    assert_eq!(pressed(&gamepads), [Button::South, Button::DpadUp]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.axis(Axis::LeftX), 32767);
 }

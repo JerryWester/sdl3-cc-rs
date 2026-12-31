@@ -4,6 +4,7 @@
 use std::env;
 
 use crate::hid::HidInfo;
+use crate::ids::XBOX_360_WIRED;
 
 /// Keyboards, mice and the like. Most are from
 /// <https://github.com/denilsonsa/udev-joystick-blacklist>.
@@ -103,7 +104,13 @@ fn is_ignored_with(info: &HidInfo, variable: impl Fn(&str) -> Option<String>) ->
     if DEVICES.contains(&id) || is_name_ignored(&info.product) {
         return true;
     }
-    if id == STEAM_VIRTUAL_GAMEPAD {
+    let is_virtual = if cfg!(target_os = "macos") {
+        // `hid::macos` gives real ones another version.
+        id == XBOX_360_WIRED && info.version == 0
+    } else {
+        id == STEAM_VIRTUAL_GAMEPAD
+    };
+    if is_virtual {
         let value = variable("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD");
         let is_allowed = value.is_some_and(|value| {
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -181,11 +188,20 @@ mod tests {
             "SDL_GAMECONTROLLER_IGNORE_DEVICES" => Some("0x2dc8/0x6012,0x045E/0x028E".to_owned()),
             _ => None,
         };
+        let made_up = if cfg!(target_os = "macos") {
+            info(0x045e, 0x028e, "x")
+        } else {
+            info(0x28de, 0x11ff, "x")
+        };
         let is_virtual_ignored =
-            |env: &dyn Fn(&str) -> Option<String>| is_ignored_with(&info(0x28de, 0x11ff, "x"), env);
+            |env: &dyn Fn(&str) -> Option<String>| is_ignored_with(&made_up, env);
         assert!(is_virtual_ignored(&|_| None));
         assert!(!is_virtual_ignored(&steam));
-        assert!(is_ignored_with(&info(0x045e, 0x028e, "x"), steam));
+        let real = HidInfo {
+            version: 1,
+            ..info(0x045e, 0x028e, "x")
+        };
+        assert!(is_ignored_with(&real, steam));
         assert!(!is_ignored_with(&info(0x045e, 0x028f, "x"), steam));
         let except = |name: &str| name.ends_with("EXCEPT").then(|| "0x1/0x2".to_owned());
         assert!(!is_ignored_with(&info(1, 2, "x"), except));

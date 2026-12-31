@@ -31,5 +31,5 @@ Copyright (C) Valve Corporation, under the same terms.
 
 The files in src/mappings are from SDL's SDL_gamepad_db.h, under SDL's terms.
 
-src/hid/windows.rs and src/hid/linux.rs are translated from HIDAPI, which SDL
-bundles. It is used under HIDAPI's BSD-style license, see licenses/HIDAPI-BSD.txt.
+src/hid/windows.rs, src/hid/linux.rs and src/hid/macos.rs are translated from
+HIDAPI, which SDL bundles. It is used under HIDAPI's BSD-style license, see licenses/HIDAPI-BSD.txt.

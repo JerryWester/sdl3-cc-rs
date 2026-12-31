@@ -393,6 +393,10 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
             driver.attempts = 1;
         }
     }
+    if cfg!(target_os = "macos") {
+        // The system has to finish its own talk with the controller.
+        std::thread::sleep(Duration::from_millis(250));
+    }
     if !driver.is_bluetooth
         && let Err(err) = driver.set_up_usb(device)
     {
