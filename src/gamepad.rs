@@ -15,6 +15,8 @@ use crate::rumble::Rumbler;
 use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, GamepadKind, Sensor};
 use crate::{Error, Event, EventKind, Guid, models, names};
 
+mod pair;
+
 const MAX_RUMBLE: Duration = Duration::from_millis(0xffff);
 
 /// How long Guide stays pressed at least. Some controllers send press and
@@ -477,7 +479,9 @@ impl Gamepad {
         };
         let report = report.ok_or(Error::Unsupported)?;
         self.send_reports();
-        self.send_report(report);
+        if !report.is_empty() {
+            self.send_report(report);
+        }
         Ok(())
     }
 
@@ -829,6 +833,15 @@ pub(crate) struct Events {
 }
 
 impl Events {
+    /// Drops everything about a controller whose [`EventKind::Added`] nobody
+    /// has read yet.
+    pub(crate) fn forget_unseen(&mut self, id: GamepadId) {
+        let mut events = self.queue.iter();
+        if events.any(|event| event.gamepad == id && event.kind == EventKind::Added) {
+            self.queue.retain(|event| event.gamepad != id);
+        }
+    }
+
     pub fn push(&mut self, gamepad: GamepadId, time: Duration, kind: EventKind) {
         self.queue.push_back(Event {
             gamepad,

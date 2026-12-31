@@ -151,6 +151,12 @@ impl Joystick {
         });
     }
 
+    pub(crate) fn add_sensors_of(&mut self, other: &Self) {
+        for sensor in &other.sensors {
+            self.add_sensor(sensor.kind, sensor.rate);
+        }
+    }
+
     fn find_sensor(&self, kind: Sensor) -> Option<&SensorState> {
         self.sensors.iter().find(|sensor| sensor.kind == kind)
     }

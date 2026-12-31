@@ -212,6 +212,7 @@ impl FaceStyle {
 /// The axes are the same for both, with the controller held in front of you:
 /// X points to the right, Y up and Z towards you.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Sensor {
     /// The speed of turning around each axis in radians per second, positive
     /// for counter-clockwise when seen from the axis' positive end.
@@ -219,6 +220,16 @@ pub enum Sensor {
     /// The acceleration in m/s² along each axis. It has gravity in it, so a
     /// controller at rest shows about 9.8 upwards.
     Accelerometer,
+    /// The gyroscope in the left one of two Joy-Cons.
+    LeftGyroscope,
+    /// The accelerometer in the left one of two Joy-Cons.
+    LeftAccelerometer,
+    /// The gyroscope in the right one of two Joy-Cons, the same as
+    /// [`Sensor::Gyroscope`].
+    RightGyroscope,
+    /// The accelerometer in the right one of two Joy-Cons, the same as
+    /// [`Sensor::Accelerometer`].
+    RightAccelerometer,
 }
 
 /// What a battery does.

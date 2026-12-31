@@ -1,8 +1,8 @@
 //! Controllers for the Nintendo Switch and those of Nintendo's online service,
 //! translated from SDL's `SDL_hidapi_switch.c`.
 //!
-//! Each Joy-Con is a small gamepad of its own, held sideways. SDL can also make
-//! one gamepad of two, which is missing here.
+//! A Joy-Con is a small gamepad of its own, held sideways, or half a gamepad
+//! together with another one, see `gamepad::pair`.
 //!
 //! Over Bluetooth, controllers start with simple reports. They are told to send
 //! full ones when a program wants their sensors, until it ends. Joy-Cons need
@@ -277,6 +277,10 @@ struct Switch {
     /// place on all controllers.
     has_other_faces: bool,
     is_connected: bool,
+    /// Whether this is a Joy-Con that is half a gamepad.
+    is_paired: bool,
+    /// Only for half a gamepad.
+    battery: Option<Battery>,
     attempts: usize,
 
     /// The kind of reports that the controller had at the start.
@@ -322,6 +326,8 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         has_sensors: false,
         has_other_faces: is_gamecube,
         is_connected: true,
+        is_paired: false,
+        battery: None,
         attempts: 5,
         initial_mode: None,
         mode: None,
@@ -688,18 +694,19 @@ impl Switch {
             (1, 0x40, RIGHT_PADDLE_1),
             (1, 0x80, RIGHT_PADDLE_2),
         ];
-        self.send_buttons(joystick, data, &COMMON);
         let direction = hat_from_clock(data[2]);
+        if self.is_paired {
+            self.handle_simple_half(joystick, data, direction);
+            return;
+        }
+        self.send_buttons(joystick, data, &COMMON);
         if self.model.is_joycon() {
             let is_left = self.model == Model::JoyConLeft;
             self.send_buttons(joystick, data, if is_left { &LEFT } else { &RIGHT });
-            let axis = |negative: u8, positive: u8| match direction {
-                hat if hat & negative != 0 => i16::MIN,
-                hat if hat & positive != 0 => i16::MAX,
-                _ => 0,
-            };
-            joystick.send_axis(Axis::LeftX as usize, axis(hat::LEFT, hat::RIGHT));
-            joystick.send_axis(Axis::LeftY as usize, axis(hat::UP, hat::DOWN));
+            let x = axis_from_hat(direction, hat::LEFT, hat::RIGHT);
+            let y = axis_from_hat(direction, hat::UP, hat::DOWN);
+            joystick.send_axis(Axis::LeftX as usize, x);
+            joystick.send_axis(Axis::LeftY as usize, y);
             return;
         }
         self.send_buttons(joystick, data, &PRO);
@@ -710,6 +717,54 @@ impl Switch {
         for ((axis, range), value) in STICKS.into_iter().zip(ranges).zip(values::<4>(&data[3..])) {
             // 0x8000 is the center.
             joystick.send_axis(axis, range.apply(value.wrapping_add(i16::MIN).into()));
+        }
+    }
+
+    /// `HandleCombinedSimpleControllerStateL` and `R`. The directions are still
+    /// those of a Joy-Con that is held sideways.
+    fn handle_simple_half(&self, joystick: &mut Joystick, data: &[u8], direction: u8) {
+        const LEFT: [(usize, u8, usize); 6] = [
+            (0, 0x10, LEFT_PADDLE_1),
+            (0, 0x20, LEFT_PADDLE_2),
+            (1, 0x01, Button::Back as usize),
+            (1, 0x04, Button::LeftStick as usize),
+            (1, 0x20, SHARE),
+            (1, 0x40, Button::LeftShoulder as usize),
+        ];
+        const RIGHT: [(usize, u8, usize); 10] = [
+            (0, 0x01, Button::East as usize),
+            (0, 0x02, Button::North as usize),
+            (0, 0x04, Button::South as usize),
+            (0, 0x08, Button::West as usize),
+            (0, 0x10, RIGHT_PADDLE_2),
+            (0, 0x20, RIGHT_PADDLE_1),
+            (1, 0x02, Button::Start as usize),
+            (1, 0x08, Button::RightStick as usize),
+            (1, 0x10, Button::Guide as usize),
+            (1, 0x40, Button::RightShoulder as usize),
+        ];
+        const HATS: [(u8, u8); 4] = [
+            (0x01, hat::LEFT),
+            (0x02, hat::DOWN),
+            (0x04, hat::UP),
+            (0x08, hat::RIGHT),
+        ];
+        let is_trigger_down = data[1] & 0x80 != 0;
+        if self.model == Model::JoyConLeft {
+            self.send_buttons(joystick, data, &LEFT);
+            joystick.send_hat(0, hat_from_bits(data[0], &HATS));
+            send_trigger(joystick, Axis::LeftTrigger, is_trigger_down);
+            let x = axis_from_hat(direction, hat::DOWN, hat::UP);
+            let y = axis_from_hat(direction, hat::LEFT, hat::RIGHT);
+            joystick.send_axis(Axis::LeftX as usize, x);
+            joystick.send_axis(Axis::LeftY as usize, y);
+        } else {
+            self.send_buttons(joystick, data, &RIGHT);
+            send_trigger(joystick, Axis::RightTrigger, is_trigger_down);
+            let x = axis_from_hat(direction, hat::UP, hat::DOWN);
+            let y = axis_from_hat(direction, hat::RIGHT, hat::LEFT);
+            joystick.send_axis(Axis::RightX as usize, x);
+            joystick.send_axis(Axis::RightY as usize, y);
         }
     }
 
@@ -761,6 +816,26 @@ impl Switch {
             (3, 0x04, Button::LeftStick as usize),
             (3, 0x10, Button::Guide as usize),
         ];
+        const LEFT_HALF: [(usize, u8, usize); 6] = [
+            (3, 0x01, Button::Back as usize),
+            (3, 0x08, Button::LeftStick as usize),
+            (3, 0x20, SHARE),
+            (4, 0x10, LEFT_PADDLE_2),
+            (4, 0x20, LEFT_PADDLE_1),
+            (4, 0x40, Button::LeftShoulder as usize),
+        ];
+        const RIGHT_HALF: [(usize, u8, usize); 10] = [
+            (2, 0x01, Button::West as usize),
+            (2, 0x02, Button::North as usize),
+            (2, 0x04, Button::South as usize),
+            (2, 0x08, Button::East as usize),
+            (2, 0x10, RIGHT_PADDLE_1),
+            (2, 0x20, RIGHT_PADDLE_2),
+            (2, 0x40, Button::RightShoulder as usize),
+            (3, 0x02, Button::Start as usize),
+            (3, 0x04, Button::RightStick as usize),
+            (3, 0x10, Button::Guide as usize),
+        ];
         const HATS: [(u8, u8); 4] = [
             (0x01, hat::DOWN),
             (0x02, hat::UP),
@@ -774,6 +849,21 @@ impl Switch {
         };
         let (left_x, left_y) = (Axis::LeftX as usize, Axis::LeftY as usize);
         match self.model {
+            Model::JoyConLeft if self.is_paired => {
+                let [x, y] = stick(0);
+                joystick.send_axis(left_x, x);
+                joystick.send_axis(left_y, !y);
+                self.send_buttons(joystick, data, &LEFT_HALF);
+                joystick.send_hat(0, hat_from_bits(data[4], &HATS));
+                send_trigger(joystick, Axis::LeftTrigger, data[4] & 0x80 != 0);
+            }
+            Model::JoyConRight if self.is_paired => {
+                let [x, y] = stick(1);
+                joystick.send_axis(Axis::RightX as usize, x);
+                joystick.send_axis(Axis::RightY as usize, !y);
+                self.send_buttons(joystick, data, &RIGHT_HALF);
+                send_trigger(joystick, Axis::RightTrigger, data[2] & 0x80 != 0);
+            }
             Model::JoyConLeft => {
                 let [x, y] = stick(0);
                 joystick.send_axis(left_x, !y);
@@ -792,8 +882,7 @@ impl Switch {
                     joystick.send_axis(axis, value);
                 }
                 self.send_buttons(joystick, data, &PRO);
-                let directions = HATS.iter().filter(|(mask, _)| data[4] & mask != 0);
-                joystick.send_hat(0, directions.fold(hat::CENTERED, |hat, (_, bit)| hat | bit));
+                joystick.send_hat(0, hat_from_bits(data[4], &HATS));
                 send_triggers(joystick, data[4] & 0x80 != 0, data[2] & 0x80 != 0);
             }
         }
@@ -806,7 +895,12 @@ impl Switch {
             (true, _) => PowerState::Charging,
         };
         let percent = (f32::from(level) / 8.0 * 100.0).round().min(100.0) as u8;
-        joystick.send_battery(Battery { state, percent });
+        let battery = Battery { state, percent };
+        if self.is_paired {
+            self.battery = Some(battery);
+        } else {
+            joystick.send_battery(battery);
+        }
 
         if self.has_sensors_on {
             self.handle_sensors(device, joystick, &data[12..], now);
@@ -852,16 +946,36 @@ impl Switch {
             });
             let acceleration =
                 std::array::from_fn(|axis| f32::from(raw[axis]) * scale.acceleration[axis]);
-            joystick.send_sensor(
-                Sensor::Gyroscope,
-                self.sensor_time,
-                turned(self.model, gyroscope),
-            );
-            joystick.send_sensor(
-                Sensor::Accelerometer,
-                self.sensor_time,
-                turned(self.model, acceleration),
-            );
+            for &(kind, is_gyroscope) in self.sensors() {
+                let data = if is_gyroscope {
+                    gyroscope
+                } else {
+                    acceleration
+                };
+                let data = turned(self.model, self.is_paired, data);
+                joystick.send_sensor(kind, self.sensor_time, data);
+            }
+        }
+    }
+
+    /// What the sensors are for programs, and whether each is the gyroscope.
+    fn sensors(&self) -> &'static [(Sensor, bool)] {
+        const LEFT: [(Sensor, bool); 2] = [
+            (Sensor::LeftGyroscope, true),
+            (Sensor::LeftAccelerometer, false),
+        ];
+        // The right Joy-Con has the sensors for games that only want one.
+        const RIGHT: [(Sensor, bool); 4] = [
+            (Sensor::Gyroscope, true),
+            (Sensor::Accelerometer, false),
+            (Sensor::RightGyroscope, true),
+            (Sensor::RightAccelerometer, false),
+        ];
+        match self.model {
+            _ if !self.has_sensors => &[],
+            Model::JoyConLeft if self.is_paired => &LEFT,
+            Model::JoyConRight if self.is_paired => &RIGHT,
+            _ => &RIGHT[..2],
         }
     }
 
@@ -891,16 +1005,34 @@ const STICKS: [usize; 4] = [
 ];
 
 fn send_triggers(joystick: &mut Joystick, is_left_down: bool, is_right_down: bool) {
-    let axes = [Axis::LeftTrigger, Axis::RightTrigger];
-    for (axis, is_down) in axes.into_iter().zip([is_left_down, is_right_down]) {
-        let value = if is_down { i16::MAX } else { i16::MIN };
-        joystick.send_axis(axis as usize, value);
+    send_trigger(joystick, Axis::LeftTrigger, is_left_down);
+    send_trigger(joystick, Axis::RightTrigger, is_right_down);
+}
+
+fn send_trigger(joystick: &mut Joystick, axis: Axis, is_down: bool) {
+    let value = if is_down { i16::MAX } else { i16::MIN };
+    joystick.send_axis(axis as usize, value);
+}
+
+/// Combines the directions whose bits are set.
+fn hat_from_bits(data: u8, bits: &[(u8, u8)]) -> u8 {
+    let directions = bits.iter().filter(|(mask, _)| data & mask != 0);
+    directions.fold(hat::CENTERED, |hat, (_, direction)| hat | direction)
+}
+
+fn axis_from_hat(hat: u8, negative: u8, positive: u8) -> i16 {
+    match hat {
+        hat if hat & negative != 0 => i16::MIN,
+        hat if hat & positive != 0 => i16::MAX,
+        _ => 0,
     }
 }
 
 /// Turns the axes of a sensor to those of other controllers. `SendSensorUpdate`.
-fn turned(model: Model, [x, y, z]: [f32; 3]) -> [f32; 3] {
+fn turned(model: Model, is_paired: bool, [x, y, z]: [f32; 3]) -> [f32; 3] {
     match model {
+        Model::JoyConRight if is_paired => [y, -z, -x],
+        _ if is_paired => [-y, z, -x],
         // Joy-Cons are held sideways.
         Model::JoyConLeft => [-x, z, y],
         Model::JoyConRight => [x, -z, y],
@@ -941,9 +1073,8 @@ fn encode_rumble(low: u16, high: u16) -> [u8; 4] {
 impl Driver for Switch {
     fn joystick(&self) -> Joystick {
         let mut joystick = Joystick::new_gamepad(BUTTON_COUNT);
-        if self.has_sensors {
-            joystick.add_sensor(Sensor::Gyroscope, 200.0);
-            joystick.add_sensor(Sensor::Accelerometer, 200.0);
+        for &(kind, _) in self.sensors() {
+            joystick.add_sensor(kind, 200.0);
         }
         joystick
     }
@@ -974,19 +1105,34 @@ impl Driver for Switch {
         if self.has_sensors {
             self.imu_scale = self.load_imu(device).unwrap_or_default();
         }
-        let lights = PLAYER_LIGHTS[player % PLAYER_LIGHTS.len()];
         let mut result = self.send(device, COMMAND_ENABLE_VIBRATION, &[1]).map(drop);
         result = result.and(self.update_mode(device));
         if !self.is_bluetooth {
             result = result.and(self.send_usb_once(device, USB_FORCE));
         }
-        result = result.and(
-            self.send(device, COMMAND_PLAYER_LIGHTS, &[lights])
-                .map(drop),
-        );
         if let Err(err) = result {
             log::debug!("could not set up all of a Switch controller: {err}");
         }
+        self.set_player(device, player);
+    }
+
+    fn set_player(&mut self, device: &dyn HidDevice, player: usize) {
+        if self.is_input_only {
+            return;
+        }
+        let lights = PLAYER_LIGHTS[player % PLAYER_LIGHTS.len()];
+        if let Err(err) = self.send(device, COMMAND_PLAYER_LIGHTS, &[lights]) {
+            log::debug!("could not set the lights of a Switch controller: {err}");
+        }
+    }
+
+    fn set_paired(&mut self, is_paired: bool) {
+        self.is_paired = is_paired;
+        self.battery = None;
+    }
+
+    fn battery(&self) -> Option<Battery> {
+        self.battery
     }
 
     /// Goes back to the simple reports, which other programs expect.
@@ -1082,7 +1228,7 @@ impl Driver for Switch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hid::fake::FakeDevice;
 
@@ -1096,7 +1242,7 @@ mod tests {
     }
 
     /// Answers as a real controller of this model does.
-    fn answers(model: u8) -> impl Fn(&[u8]) -> Vec<Vec<u8>> + Send {
+    pub(crate) fn answers(model: u8) -> impl Fn(&[u8]) -> Vec<Vec<u8>> + Send {
         move |report| {
             let mut reply = vec![0; 49];
             match report[0] {
@@ -1154,7 +1300,7 @@ mod tests {
         (device, start)
     }
 
-    fn full(changes: &[(usize, u8)]) -> Vec<u8> {
+    pub(crate) fn full(changes: &[(usize, u8)]) -> Vec<u8> {
         let mut report = vec![0; 49];
         report[0] = REPORT_FULL;
         // Both sticks in the center.

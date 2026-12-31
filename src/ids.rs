@@ -5,6 +5,7 @@ pub const VENDOR_VALVE: u16 = 0x28de;
 pub const VENDOR_NINTENDO: u16 = 0x057e;
 pub const SWITCH_JOYCON_LEFT: u16 = 0x2006;
 pub const SWITCH_JOYCON_RIGHT: u16 = 0x2007;
+pub const SWITCH_JOYCON_PAIR: u16 = 0x2008;
 pub const SWITCH_PRO: u16 = 0x2009;
 pub const SWITCH_JOYCON_GRIP: u16 = 0x200e;
 pub const SNES_CONTROLLER: u16 = 0x2017;

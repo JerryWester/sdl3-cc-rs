@@ -4,10 +4,11 @@
 use std::io;
 use std::time::Duration;
 
+use crate::gamepad::Gamepad;
 use crate::hid::{HidDevice, HidInfo, Source};
 use crate::joystick::Joystick;
 use crate::models;
-use crate::types::GamepadKind;
+use crate::types::{Battery, GamepadKind};
 
 mod eightbitdo;
 pub(crate) mod generic;
@@ -15,7 +16,7 @@ mod playstation;
 mod ps3;
 mod steam;
 mod steam_triton;
-mod switch;
+pub(crate) mod switch;
 pub(crate) mod xinput;
 
 /// What reads one open controller.
@@ -32,6 +33,22 @@ pub(crate) trait Driver: Send {
     /// Prepares a controller that has just been connected, before `joystick`.
     /// `player` counts from 0.
     fn open(&mut self, _device: &dyn HidDevice, _player: usize) {}
+
+    /// Shows the player's number, which counts from 0.
+    fn set_player(&mut self, _device: &dyn HidDevice, _player: usize) {}
+
+    /// Tells one that can be half a gamepad whether it is.
+    fn set_paired(&mut self, _is_paired: bool) {}
+
+    /// The battery of one that is half a gamepad.
+    fn battery(&self) -> Option<Battery> {
+        None
+    }
+
+    /// Takes two halves apart. There are none in other drivers.
+    fn take_halves(&mut self) -> Vec<Gamepad> {
+        Vec::new()
+    }
 
     /// Leaves the controller as other programs expect it.
     fn close(&mut self, _device: &dyn HidDevice) {}
@@ -78,7 +95,8 @@ pub(crate) trait Driver: Send {
         false
     }
 
-    /// The report that sets the motors, if there are any.
+    /// The report that sets the motors, if there are any. An empty one means
+    /// that the driver has sent it itself.
     fn rumble(&mut self, _low: u16, _high: u16) -> Option<Vec<u8>> {
         None
     }

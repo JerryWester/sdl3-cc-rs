@@ -196,7 +196,8 @@ enum State {
 }
 
 struct Device {
-    path: String,
+    /// Two for a pair of Joy-Cons.
+    paths: Vec<String>,
     state: State,
 }
 
@@ -214,6 +215,7 @@ pub struct Gamepads {
     rumbler: Rumbler,
     events: Events,
     accepts_input: bool,
+    pairs_joycons: bool,
     epoch: Instant,
 }
 
@@ -245,9 +247,11 @@ impl Gamepads {
             rumbler: Rumbler::default(),
             events: Events::default(),
             accepts_input: true,
+            pairs_joycons: true,
             epoch: Instant::now(),
         };
         this.find_devices(Duration::ZERO);
+        this.pair_joycons(Duration::ZERO);
         this
     }
 
@@ -266,13 +270,14 @@ impl Gamepads {
         let wired: Vec<_> = self
             .iter()
             .filter(|gamepad| gamepad.bus() == Bus::Usb)
-            .filter_map(address)
+            .flat_map(addresses)
             .collect();
         let is_double = |gamepad: &Gamepad| {
             gamepad.bus() == Bus::Bluetooth
-                && address(gamepad).is_some_and(|address| wired.contains(&address))
+                && addresses(gamepad).any(|address| wired.contains(&address))
         };
         let mut players: Vec<_> = self.iter().map(Gamepad::player).collect();
+        let mut halves = Vec::new();
         for device in &mut self.devices {
             device.state = match std::mem::replace(&mut device.state, State::Failed) {
                 State::Open(mut gamepad) => match gamepad.update(now, &mut self.events) {
@@ -282,6 +287,7 @@ impl Gamepads {
                     Ok(()) => {
                         log::info!("the gamepad {:?} has been disconnected", gamepad.name());
                         remove(&mut gamepad, now, &mut self.events);
+                        halves.append(&mut gamepad.take_halves());
                         State::Waiting(gamepad)
                     }
                     Err(err) => {
@@ -311,11 +317,13 @@ impl Gamepads {
                 state => state,
             };
         }
+        self.add_halves(halves);
         let count = self.backend.change_count();
         if self.change_count != count {
             self.change_count = count;
             self.find_devices(now);
         }
+        self.pair_joycons(now);
     }
 
     /// The oldest event that hasn't been read yet.
@@ -359,6 +367,86 @@ impl Gamepads {
         self.accepts_input = is_enabled;
         for gamepad in self.iter_mut() {
             gamepad.set_accepts_input(is_enabled);
+        }
+    }
+
+    /// Sets whether a left and a right Joy-Con are one gamepad, as they are at
+    /// first. Otherwise each is a small one of its own, held sideways.
+    pub fn set_joycon_pairs(&mut self, is_enabled: bool) {
+        self.pairs_joycons = is_enabled;
+        if is_enabled {
+            // The next update does it.
+            return;
+        }
+        let now = self.epoch.elapsed();
+        let mut halves = Vec::new();
+        for device in &mut self.devices {
+            if let State::Open(gamepad) = &mut device.state
+                && device.paths.len() > 1
+            {
+                gamepad.stop_rumble();
+                remove(gamepad, now, &mut self.events);
+                halves.append(&mut gamepad.take_halves());
+            }
+        }
+        self.add_halves(halves);
+    }
+
+    /// Takes back Joy-Cons that were in pairs. Each is open again as soon as it
+    /// sends something.
+    fn add_halves(&mut self, halves: Vec<Gamepad>) {
+        if halves.is_empty() {
+            return;
+        }
+        let is_half = |path: &String| halves.iter().any(|half| half.path() == path);
+        self.devices
+            .retain(|device| !device.paths.iter().any(is_half));
+        self.devices.extend(halves.into_iter().map(|half| Device {
+            paths: vec![half.path().to_owned()],
+            state: State::Waiting(Box::new(half)),
+        }));
+    }
+
+    /// `HIDAPI_CreateCombinedJoyCons`.
+    fn pair_joycons(&mut self, now: Duration) {
+        while self.pairs_joycons {
+            let find = |side| {
+                self.devices.iter().position(|device| {
+                    matches!(&device.state, State::Open(half) if half.joycon_side() == Some(side))
+                })
+            };
+            let (Some(left), Some(right)) = (find(0), find(1)) else {
+                return;
+            };
+            let mut paths = Vec::new();
+            let halves = [left, right].map(|index| {
+                let device = &mut self.devices[index];
+                paths.append(&mut device.paths);
+                match std::mem::replace(&mut device.state, State::Failed) {
+                    State::Open(mut half) => {
+                        half.stop_rumble();
+                        remove(&mut half, now, &mut self.events);
+                        self.events.forget_unseen(half.id());
+                        *half
+                    }
+                    _ => unreachable!("both were just found"),
+                }
+            });
+            self.devices.retain(|device| !device.paths.is_empty());
+            let players: Vec<_> = self.iter().map(Gamepad::player).collect();
+            self.last_id += 1;
+            let id = GamepadId(self.last_id);
+            let shared = gamepad::Shared {
+                mappings: &self.mappings,
+                rumbler: self.rumbler.clone(),
+                epoch: self.epoch,
+            };
+            let mut gamepad = Gamepad::pair(id, halves, first_free(&players), shared);
+            gamepad.set_accepts_input(self.accepts_input);
+            log::info!("found the gamepad {gamepad:?}");
+            self.events.push(id, now, EventKind::Added);
+            let state = State::Open(Box::new(gamepad));
+            self.devices.push(Device { paths, state });
         }
     }
 
@@ -413,19 +501,24 @@ impl Gamepads {
                 return;
             }
         };
+        let is_found = |path: &str| found.iter().any(|info| info.path == path);
+        let mut halves = Vec::new();
         self.devices.retain_mut(|device| {
-            let is_present = found.iter().any(|info| info.path == device.path);
+            let is_present = device.paths.iter().all(|path| is_found(path));
             match &mut device.state {
                 State::Failed => false,
                 State::Waiting(_) | State::Unsupported => is_present,
                 State::Open(gamepad) => {
                     if !is_present {
                         remove(gamepad, now, &mut self.events);
+                        halves.append(&mut gamepad.take_halves());
                     }
                     is_present
                 }
             }
         });
+        halves.retain(|half| is_found(half.path()));
+        self.add_halves(halves);
         // What Windows reads has to wait for what the drivers here can't.
         found.sort_by_key(|info| info.source != Source::Hid);
         for info in &found {
@@ -442,14 +535,16 @@ impl Gamepads {
                     && is_same_model(other)
                     && drivers::is_supported(other)
                     && !self.devices.iter().any(|device| {
-                        device.path == other.path && matches!(device.state, State::Unsupported)
+                        device.paths.contains(&other.path)
+                            && matches!(device.state, State::Unsupported)
                     })
             };
             if info.source != Source::Hid && found.iter().any(is_better) {
                 log::debug!("left {info:?} to its own driver");
                 continue;
             }
-            if !self.devices.iter().any(|device| device.path == info.path) {
+            let mut devices = self.devices.iter();
+            if !devices.any(|device| device.paths.contains(&info.path)) {
                 self.add_device(info.clone(), now);
             }
         }
@@ -460,22 +555,22 @@ impl Gamepads {
             log::debug!("no driver for {info:?}");
             return;
         }
-        let path = info.path.clone();
+        let paths = vec![info.path.clone()];
         // As in SDL, the device gets a moment to be ready.
         std::thread::sleep(Duration::from_millis(10));
-        let device = match self.backend.open(&path) {
+        let device = match self.backend.open(&info.path) {
             Ok(device) => device,
             Err(err) => {
                 log::warn!("could not open the gamepad {info:?}: {err}");
                 let state = State::Failed;
-                self.devices.push(Device { path, state });
+                self.devices.push(Device { paths, state });
                 return;
             }
         };
         let Some(start) = drivers::start(&info, &*device) else {
             log::debug!("the driver can't read {info:?}");
             let state = State::Unsupported;
-            self.devices.push(Device { path, state });
+            self.devices.push(Device { paths, state });
             return;
         };
         self.last_id += 1;
@@ -495,10 +590,11 @@ impl Gamepads {
         );
         gamepad.set_accepts_input(self.accepts_input);
         let is_double = gamepad.bus() == Bus::Bluetooth
-            && address(&gamepad).is_some()
             && self
                 .iter()
-                .any(|other| other.bus() == Bus::Usb && address(other) == address(&gamepad));
+                .filter(|other| other.bus() == Bus::Usb)
+                .flat_map(addresses)
+                .any(|address| addresses(&gamepad).any(|other| other == address));
         let state = if gamepad.is_connected() && !is_double {
             log::info!("found the gamepad {gamepad:?}");
             self.events.push(gamepad.id(), now, EventKind::Added);
@@ -506,7 +602,7 @@ impl Gamepads {
         } else {
             State::Waiting(Box::new(gamepad))
         };
-        self.devices.push(Device { path, state });
+        self.devices.push(Device { paths, state });
     }
 }
 
@@ -517,10 +613,12 @@ fn first_free(players: &[usize]) -> usize {
         .unwrap_or_default()
 }
 
-/// What tells that two devices are the same controller.
-fn address(gamepad: &Gamepad) -> Option<(u16, String)> {
-    let serial = gamepad.serial()?.to_owned();
-    Some((gamepad.vendor_id(), serial))
+/// What tells that two devices are the same controller. A pair of Joy-Cons has
+/// two of them.
+fn addresses(gamepad: &Gamepad) -> impl Iterator<Item = (u16, String)> {
+    let serials = gamepad.serial().into_iter();
+    let serials = serials.flat_map(|serials| serials.split(','));
+    serials.map(|serial| (gamepad.vendor_id(), serial.to_owned()))
 }
 
 fn remove(gamepad: &mut Gamepad, now: Duration, events: &mut Events) {

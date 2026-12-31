@@ -239,6 +239,9 @@ impl Mapping {
             (VENDOR_SONY, DS5_EDGE) => {
                 "touchpad:b11,misc1:b12,paddle1:b16,paddle2:b15,paddle3:b14,paddle4:b13,"
             }
+            _ if kind == GamepadKind::JoyConPair => {
+                "misc1:b11,paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,"
+            }
             _ if kind == GamepadKind::SwitchPro || SWITCH_GAMECUBE_STYLE.contains(&id) => {
                 "misc1:b11,"
             }
