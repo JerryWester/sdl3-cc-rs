@@ -9,6 +9,14 @@ is not the original, and SDL's authors have nothing to do with it.
 > [!WARNING]
 > Most controllers are untested. Use this at your own risk.
 
+## AI usage
+
+The code, tests and documentation in this repository are written by an AI,
+Anthropic's Claude, which translates them from the source code of SDL and HIDAPI.
+The repository's owner sets the goals, tries it with real controllers and decides
+what is merged. Most of it has only been tested with simulated controllers, as
+the tables below show.
+
 ## What works
 
 | | State |
