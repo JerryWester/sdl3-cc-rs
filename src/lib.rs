@@ -291,7 +291,8 @@ impl Gamepads {
                     }
                 },
                 State::Waiting(mut gamepad) => match gamepad.wait(now) {
-                    Ok(()) if gamepad.is_connected() && !is_double(&gamepad) => {
+                    // One that is silent may only seem to be there.
+                    Ok(true) if gamepad.is_connected() && !is_double(&gamepad) => {
                         let player = first_free(&players);
                         players.push(player);
                         self.last_id += 1;
@@ -301,7 +302,7 @@ impl Gamepads {
                         self.events.push(id, now, EventKind::Added);
                         State::Open(gamepad)
                     }
-                    Ok(()) => State::Waiting(gamepad),
+                    Ok(_) => State::Waiting(gamepad),
                     Err(err) => {
                         log::info!("lost a dongle: {err}");
                         State::Failed
@@ -439,7 +440,7 @@ impl Gamepads {
             let is_better = |other: &HidInfo| {
                 other.source == Source::Hid
                     && is_same_model(other)
-                    && drivers::find(other).is_some()
+                    && drivers::is_supported(other)
                     && !self.devices.iter().any(|device| {
                         device.path == other.path && matches!(device.state, State::Unsupported)
                     })
@@ -455,10 +456,10 @@ impl Gamepads {
     }
 
     fn add_device(&mut self, info: HidInfo, now: Duration) {
-        let Some(start) = drivers::find(&info) else {
+        if !drivers::is_supported(&info) {
             log::debug!("no driver for {info:?}");
             return;
-        };
+        }
         let path = info.path.clone();
         // As in SDL, the device gets a moment to be ready.
         std::thread::sleep(Duration::from_millis(10));
@@ -471,7 +472,7 @@ impl Gamepads {
                 return;
             }
         };
-        let Some(start) = start(&info, &*device) else {
+        let Some(start) = drivers::start(&info, &*device) else {
             log::debug!("the driver can't read {info:?}");
             let state = State::Unsupported;
             self.devices.push(Device { path, state });

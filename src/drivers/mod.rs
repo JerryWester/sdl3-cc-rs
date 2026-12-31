@@ -6,13 +6,16 @@ use std::time::Duration;
 
 use crate::hid::{HidDevice, HidInfo, Source};
 use crate::joystick::Joystick;
+use crate::models;
 use crate::types::GamepadKind;
 
 mod eightbitdo;
 pub(crate) mod generic;
 mod playstation;
+mod ps3;
 mod steam;
 mod steam_triton;
+mod switch;
 pub(crate) mod xinput;
 
 /// What reads one open controller.
@@ -51,6 +54,11 @@ pub(crate) trait Driver: Send {
     /// and start with as many of the same bytes.
     fn report_header_length(&self) -> usize {
         1
+    }
+
+    /// The shortest time between two reports.
+    fn rumble_interval(&self) -> Duration {
+        Duration::ZERO
     }
 
     /// Called when the first sensor is turned on or the last one off.
@@ -93,30 +101,79 @@ pub(crate) struct Start {
     pub name: Option<&'static str>,
     pub serial: Option<String>,
     /// The family, if the ids don't tell it.
-    pub kind: GamepadKind,
+    pub kind: Option<GamepadKind>,
+    /// Better vendor and product ids than the device has.
+    pub ids: Option<(u16, u16)>,
+    /// What the driver found out for the id, see `Guid::with_type`.
+    pub guid_type: u8,
 }
 
 type IsSupportedFn = fn(&HidInfo) -> bool;
 /// `None` if the device turns out to be something else.
-pub(crate) type StartFn = fn(&HidInfo, &dyn HidDevice) -> Option<Start>;
+type StartFn = fn(&HidInfo, &dyn HidDevice) -> Option<Start>;
 
-/// The driver for a controller, if one of them knows it.
-pub(crate) fn find(info: &HidInfo) -> Option<StartFn> {
+const DRIVERS: [(IsSupportedFn, StartFn); 6] = [
+    (ps3::is_supported, ps3::start),
+    (playstation::is_supported, playstation::start),
+    (steam::is_supported, steam::start),
+    (steam_triton::is_supported, steam_triton::start),
+    (switch::is_supported, switch::start),
+    (eightbitdo::is_supported, eightbitdo::start),
+];
+
+/// Whether one of the drivers may know this controller.
+pub(crate) fn is_supported(info: &HidInfo) -> bool {
+    info.source != Source::Hid || DRIVERS.iter().any(|(is_supported, _)| is_supported(info))
+}
+
+/// Finds the driver for a controller. `None` if it turns out that there is none.
+pub(crate) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
     match info.source {
         Source::Hid => {}
-        Source::XInput(_) => return Some(xinput::start),
-        Source::DirectInput => return Some(generic::start),
+        Source::XInput(_) => return xinput::start(info, device),
+        Source::DirectInput => return generic::start(info, device),
     }
-    let drivers: [(IsSupportedFn, StartFn); 4] = [
-        (eightbitdo::is_supported, eightbitdo::start),
-        (playstation::is_supported, playstation::start),
-        (steam::is_supported, steam::start),
-        (steam_triton::is_supported, steam_triton::start),
-    ];
-    let mut drivers = drivers.into_iter();
-    drivers
-        .find(|(is_supported, _)| is_supported(info))
-        .map(|(_, start)| start)
+    let mut drivers = DRIVERS
+        .iter()
+        .filter(|(is_supported, _)| is_supported(info));
+    drivers.find_map(|(_, start)| start(info, device))
+}
+
+/// The kind of a known model, `None` for one that has to be asked.
+fn known_kind(info: &HidInfo) -> Option<GamepadKind> {
+    let known = models::find(info.vendor_id, info.product_id);
+    known
+        .map(|(kind, _)| kind)
+        .filter(|kind| *kind != GamepadKind::Standard)
+}
+
+/// Vendors of controllers that can be asked whether they are for a
+/// PlayStation. `HIDAPI_SupportsPlaystationDetection`.
+const ASKED_VENDORS: [u16; 17] = [
+    0x0079, // DragonRise
+    0x0738, // Mad Catz
+    0x0c12, // Zeroplus
+    0x0e6f, // PDP
+    0x0f0d, // Hori
+    0x146b, // Nacon
+    0x1b1c, // Corsair
+    0x20bc, // ShanWan
+    0x20d6, // PowerA
+    0x24c6, // PowerA
+    0x2563, // ShanWan
+    0x2c22, // Qanba
+    0x3285, // Nacon
+    0x33df, // Mayflash
+    0x3651, // CRKD
+    0x3958, // Red Octane Games
+    0x7545, // SZ-MYPOWER
+];
+const SAITEK_SIDE_PANEL: (u16, u16) = (0x0738, 0x2218);
+
+/// Whether only the controller itself knows if it is for a PlayStation.
+fn can_ask_for_playstation(info: &HidInfo) -> bool {
+    ASKED_VENDORS.contains(&info.vendor_id)
+        && (info.vendor_id, info.product_id) != SAITEK_SIDE_PANEL
 }
 
 /// `HIDAPI_RemapVal`.

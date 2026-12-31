@@ -148,6 +148,9 @@ pub(crate) mod fake {
 
     use super::*;
 
+    /// What a device sends after it has got a report.
+    type Answers = Box<dyn Fn(&[u8]) -> Vec<Vec<u8>> + Send>;
+
     #[derive(Default)]
     pub struct FakeDevice {
         reports: Mutex<VecDeque<Vec<u8>>>,
@@ -155,11 +158,16 @@ pub(crate) mod fake {
         pub written: Mutex<Vec<Vec<u8>>>,
         pub features_sent: Mutex<Vec<Vec<u8>>>,
         pub is_gone: AtomicBool,
+        answers: Mutex<Option<Answers>>,
     }
 
     impl FakeDevice {
         pub fn push(&self, report: &[u8]) {
             self.reports.lock().unwrap().push_back(report.to_vec());
+        }
+
+        pub fn answer(&self, answers: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static) {
+            *self.answers.lock().unwrap() = Some(Box::new(answers));
         }
 
         pub fn set_feature(&self, report: &[u8]) {
@@ -181,6 +189,9 @@ pub(crate) mod fake {
 
         fn write(&self, data: &[u8]) -> io::Result<()> {
             self.written.lock().unwrap().push(data.to_vec());
+            if let Some(answers) = &*self.answers.lock().unwrap() {
+                self.reports.lock().unwrap().extend(answers(data));
+            }
             Ok(())
         }
 

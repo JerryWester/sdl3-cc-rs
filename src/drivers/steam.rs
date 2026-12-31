@@ -13,7 +13,7 @@ use super::{Driver, Start};
 use crate::hid::{Bus, HidDevice, HidInfo};
 use crate::ids::*;
 use crate::joystick::{Joystick, hat};
-use crate::types::{Axis, Button, GamepadKind, Sensor};
+use crate::types::{Axis, Button, Sensor};
 
 /// The length of all feature reports, with the 0 that they start with.
 const FEATURE_LENGTH: usize = 65;
@@ -319,7 +319,9 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         name: Some("Steam Controller"),
         // Windows has garbage there.
         serial: Some(String::new()),
-        kind: GamepadKind::Standard,
+        kind: None,
+        ids: None,
+        guid_type: 0,
     })
 }
 

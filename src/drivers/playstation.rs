@@ -10,11 +10,10 @@ use std::io;
 use std::thread;
 use std::time::Duration;
 
-use super::{Driver, Start, hat_from_clock};
+use super::{Driver, Start, can_ask_for_playstation, hat_from_clock, known_kind};
 use crate::hid::{Bus, HidDevice, HidInfo};
 use crate::ids::*;
 use crate::joystick::Joystick;
-use crate::models;
 use crate::types::{Axis, Battery, Button, GamepadKind, PowerState, Sensor};
 
 const TOUCHPAD: usize = 11;
@@ -91,28 +90,6 @@ const PS5_COLORS: [[u8; 3]; 7] = [
 ];
 const PLAYER_LIGHTS: [u8; 7] = [0x04, 0x0a, 0x15, 0x1b, 0x1f, 0x11, 0x0e];
 
-/// Vendors of controllers that can be asked whether they are for a
-/// PlayStation. `HIDAPI_SupportsPlaystationDetection`.
-const ASKED_VENDORS: [u16; 17] = [
-    0x0079, // DragonRise
-    0x0738, // Mad Catz
-    0x0c12, // Zeroplus
-    0x0e6f, // PDP
-    0x0f0d, // Hori
-    0x146b, // Nacon
-    0x1b1c, // Corsair
-    0x20bc, // ShanWan
-    0x20d6, // PowerA
-    0x24c6, // PowerA
-    0x2563, // ShanWan
-    0x2c22, // Qanba
-    0x3285, // Nacon
-    0x33df, // Mayflash
-    0x3651, // CRKD
-    0x3958, // Red Octane Games
-    0x7545, // SZ-MYPOWER
-];
-const SAITEK_SIDE_PANEL: (u16, u16) = (0x0738, 0x2218);
 /// Is for the PlayStation 5, but has other reports.
 const BACKBONE_ONE_PS5_V2: (u16, u16) = (0x358a, 0x0304);
 
@@ -120,20 +97,12 @@ fn ids(info: &HidInfo) -> (u16, u16) {
     (info.vendor_id, info.product_id)
 }
 
-/// The kind of a known model, `None` for one that has to be asked.
-fn known_kind(info: &HidInfo) -> Option<GamepadKind> {
-    let known = models::find(info.vendor_id, info.product_id);
-    known
-        .map(|(kind, _)| kind)
-        .filter(|kind| *kind != GamepadKind::Standard)
-}
-
 pub(super) fn is_supported(info: &HidInfo) -> bool {
     match known_kind(info) {
         Some(GamepadKind::Ps4) => true,
         Some(GamepadKind::Ps5) => ids(info) != BACKBONE_ONE_PS5_V2,
         Some(_) => false,
-        None => ASKED_VENDORS.contains(&info.vendor_id) && ids(info) != SAITEK_SIDE_PANEL,
+        None => can_ask_for_playstation(info),
     }
 }
 
@@ -329,11 +298,13 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         driver: Box::new(driver),
         name,
         serial,
-        kind: if is_ps5 {
+        kind: Some(if is_ps5 {
             GamepadKind::Ps5
         } else {
             GamepadKind::Ps4
-        },
+        }),
+        ids: None,
+        guid_type: 0,
     })
 }
 
@@ -1352,7 +1323,7 @@ mod tests {
         capabilities[24] = 0x07;
         device.set_feature(&capabilities);
         let found = start(&hori, &device).unwrap();
-        assert_eq!(found.kind, GamepadKind::Ps5);
+        assert_eq!(found.kind, Some(GamepadKind::Ps5));
         assert_eq!(found.name, None);
         let mut driver = found.driver;
         assert!(driver.can_rumble());
@@ -1374,7 +1345,7 @@ mod tests {
         capabilities[2] = 0x27;
         device.set_feature(&capabilities);
         let found = start(&hori, &device).unwrap();
-        assert_eq!(found.kind, GamepadKind::Ps4);
+        assert_eq!(found.kind, Some(GamepadKind::Ps4));
         // Mice and the like of the same companies are not asked, nor are
         // controllers that are known to be others.
         let switch = HidInfo {

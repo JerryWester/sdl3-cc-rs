@@ -123,6 +123,13 @@ impl Joystick {
         }
     }
 
+    /// Adds axes that are at the least value at rest, as triggers are.
+    pub(crate) fn add_axes_at_min(&mut self, count: usize) {
+        let mut others = Self::with_rest([i16::MIN; 6], 0).axes;
+        others.truncate(1);
+        self.axes.extend(others.repeat(count));
+    }
+
     /// Makes a joystick with any number of parts. The first value of an axis is
     /// taken for the one at rest.
     pub(crate) fn new_generic(axes: usize, buttons: usize, hats: usize) -> Self {

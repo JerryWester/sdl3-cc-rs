@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::drivers::{Driver, Start};
@@ -65,10 +66,38 @@ pub struct Gamepad {
     trigger_rumble: RumbleState,
     /// When the time of all events starts.
     epoch: Instant,
-    /// What the driver says, for controllers with unknown ids.
-    driver_kind: GamepadKind,
+    /// What the driver says, which knows better than the ids.
+    driver_kind: Option<GamepadKind>,
     /// Counts from 0.
     player: usize,
+}
+
+/// Notices whether a device has sent something.
+struct Watched<'a> {
+    device: &'a dyn HidDevice,
+    has_report: AtomicBool,
+}
+
+impl HidDevice for Watched<'_> {
+    fn read(&self, data: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        let size = self.device.read(data, timeout)?;
+        if size > 0 {
+            self.has_report.store(true, Ordering::Relaxed);
+        }
+        Ok(size)
+    }
+
+    fn write(&self, data: &[u8]) -> io::Result<()> {
+        self.device.write(data)
+    }
+
+    fn feature_report(&self, data: &mut [u8]) -> io::Result<usize> {
+        self.device.feature_report(data)
+    }
+
+    fn send_feature_report(&self, data: &[u8]) -> io::Result<()> {
+        self.device.send_feature_report(data)
+    }
 }
 
 /// What all gamepads have in common.
@@ -97,6 +126,9 @@ impl Gamepad {
         player: usize,
         shared: Shared<'_>,
     ) -> Self {
+        if let Some(ids) = start.ids {
+            (info.vendor_id, info.product_id) = ids;
+        }
         let (vendor_id, product_id) = (info.vendor_id, info.product_id);
         let ids = (vendor_id, product_id, info.version);
         let (manufacturer, product) = (&info.manufacturer, &info.product);
@@ -117,8 +149,14 @@ impl Gamepad {
         if let Some(better) = start.name
             && better != name
         {
-            guid = guid.with_name(better);
+            // With other ids, SDL makes the id anew.
+            if start.ids.is_none() {
+                guid = guid.with_name(better);
+            }
             name = better.to_owned();
+        }
+        if start.guid_type != 0 {
+            guid = guid.with_type(start.guid_type);
         }
         if let Some(serial) = start.serial {
             info.serial = serial;
@@ -170,10 +208,12 @@ impl Gamepad {
         if let Some(kind) = self.mapping.kind {
             return kind;
         }
+        if let Some(kind) = self.driver_kind {
+            return kind;
+        }
         let known = models::find(self.info.vendor_id, self.info.product_id);
         match known.map(|(kind, _)| kind) {
             Some(kind) if kind != GamepadKind::Standard => kind,
-            _ if self.driver_kind != GamepadKind::Standard => self.driver_kind,
             // Most likely it is one of these.
             _ if self.guid.is_xinput() => GamepadKind::XboxOne,
             _ => GamepadKind::Standard,
@@ -437,17 +477,21 @@ impl Gamepad {
         };
         let report = report.ok_or(Error::Unsupported)?;
         self.send_reports();
-        self.rumbler
-            .send(&self.device, report, self.driver.report_header_length());
+        self.send_report(report);
         Ok(())
     }
 
     /// Sends what the driver has waiting.
     fn send_reports(&mut self) {
-        let header = self.driver.report_header_length();
         for report in self.driver.take_reports() {
-            self.rumbler.send(&self.device, report, header);
+            self.send_report(report);
         }
+    }
+
+    fn send_report(&self, report: Vec<u8>) {
+        let header = self.driver.report_header_length();
+        let interval = self.driver.rumble_interval();
+        self.rumbler.send(&self.device, report, header, interval);
     }
 
     /// `SDL_RumbleJoystick`.
@@ -529,12 +573,18 @@ impl Gamepad {
         self.driver.is_connected()
     }
 
-    /// Reads a dongle that has no controller.
-    pub(crate) fn wait(&mut self, now: Duration) -> io::Result<()> {
-        let result = self.driver.update(&*self.device, &mut self.joystick, now);
+    /// Reads a dongle that has no controller, or a controller that another
+    /// connection is used for. Returns whether there was something to read.
+    pub(crate) fn wait(&mut self, now: Duration) -> io::Result<bool> {
+        let device = Watched {
+            device: &*self.device,
+            has_report: AtomicBool::new(false),
+        };
+        let result = self.driver.update(&device, &mut self.joystick, now);
+        let has_report = device.has_report.into_inner();
         self.joystick.take_changes();
         self.send_reports();
-        result
+        result.map(|()| has_report)
     }
 
     /// The first free number, for the lights that tell players apart.

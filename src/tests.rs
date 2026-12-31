@@ -580,7 +580,11 @@ fn a_cable_is_better_than_bluetooth() {
 
     system.unplug("usb");
     gamepads.update_at(ms(3));
+    // The other one can still be listed without being there.
     gamepads.update_at(ms(4));
+    assert_eq!(gamepads.iter().count(), 0);
+    bluetooth.push(&[1, 128, 128, 128, 128, 8, 0, 0, 0, 0]);
+    gamepads.update_at(ms(5));
     assert_eq!(path(&gamepads), ["bluetooth"]);
     let expected = [EventKind::Removed, EventKind::Added];
     assert_eq!(events(&mut gamepads), expected);

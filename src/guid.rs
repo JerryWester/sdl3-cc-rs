@@ -112,6 +112,11 @@ impl Guid {
         self
     }
 
+    /// What `with_type` has added.
+    pub(crate) fn driver_type(&self) -> u8 {
+        self.0[15]
+    }
+
     pub(crate) fn is_xinput(&self) -> bool {
         self.0[14] == Self::DRIVER_XINPUT
     }

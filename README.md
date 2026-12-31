@@ -15,7 +15,7 @@ is not the original, and SDL's authors have nothing to do with it.
 | --- | --- |
 | Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
 | Linux, browsers | Planned, `Gamepads::new` returns an error |
-| SDL's own drivers for PS3, Switch and other controllers | Planned |
+| SDL's other drivers, such as those for the Switch 2 and the Wii | Planned |
 
 | Controller | Tested with a real one |
 | --- | --- |
@@ -23,6 +23,8 @@ is not the original, and SDL's authors have nothing to do with it.
 | Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
 | Steam Controllers of 2015 and 2026 | No |
 | PS4 and PS5 controllers, those of other companies too | No |
+| PS3 controllers of other companies | No |
+| Switch controllers, Joy-Cons, and Nintendo's NES, SNES, N64 and Genesis controllers | No |
 | Other controllers (DirectInput) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
@@ -48,6 +50,11 @@ use them, or start the program from Steam.
 which player it is. The touchpad is only a button so far. Over Bluetooth, the
 controller is told to send its motion sensors too. Until it is turned off, other
 programs that don't know this can't read it.
+
+**Switch controllers** work with a cable and over Bluetooth. Each Joy-Con is a
+small gamepad of its own, held sideways. SDL can also make one gamepad of two,
+which is missing here. Over Bluetooth, the battery is only known once a program
+has turned on a motion sensor, except for Joy-Cons.
 
 **Other controllers** are read with DirectInput, which has no motion sensors and
 no battery. SDL's 310 mappings tell what their buttons are. A controller that

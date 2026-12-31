@@ -8,7 +8,7 @@ use super::{Driver, Start, hat_from_clock, remap};
 use crate::hid::{Bus, HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::Joystick;
-use crate::types::{Axis, Battery, Button, GamepadKind, PowerState, Sensor};
+use crate::types::{Axis, Battery, Button, PowerState, Sensor};
 
 // The numbers of the joystick buttons that not all controllers have. Those
 // before are in the order of `Button`.
@@ -138,7 +138,9 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         driver: Box::new(driver),
         name,
         serial,
-        kind: GamepadKind::Standard,
+        kind: None,
+        ids: None,
+        guid_type: 0,
     })
 }
 

@@ -184,12 +184,15 @@ impl Mapping {
 
     /// The mapping for controllers whose drivers read HID reports, which all
     /// have the same order of parts. `SDL_CreateMappingForHIDAPIGamepad`.
-    fn for_hid(guid: Guid, kind: GamepadKind) -> Self {
+    fn for_hid(guid: Guid, kind: Option<GamepadKind>) -> Self {
         let id = (guid.vendor_id(), guid.product_id());
+        if id.0 == VENDOR_NINTENDO
+            && let Some(fields) = nintendo_fields(guid.driver_type())
+        {
+            return Self::new("*", fields, guid);
+        }
         let known = models::find(id.0, id.1).map(|(kind, _)| kind);
-        let kind = known
-            .filter(|kind| *kind != GamepadKind::Standard)
-            .unwrap_or(kind);
+        let kind = kind.or(known).unwrap_or(GamepadKind::Standard);
         let is_nintendo_style = matches!(
             id,
             (
@@ -206,6 +209,8 @@ impl Mapping {
         );
         let faces = if is_nintendo_style {
             "a:b1,b:b0,x:b3,y:b2,hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,"
+        } else if kind == GamepadKind::GameCube {
+            "a:b0,b:b2,x:b1,y:b3,hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,"
         } else {
             "a:b0,b:b1,x:b2,y:b3,"
         };
@@ -234,6 +239,9 @@ impl Mapping {
             (VENDOR_SONY, DS5_EDGE) => {
                 "touchpad:b11,misc1:b12,paddle1:b16,paddle2:b15,paddle3:b14,paddle4:b13,"
             }
+            _ if kind == GamepadKind::SwitchPro || SWITCH_GAMECUBE_STYLE.contains(&id) => {
+                "misc1:b11,"
+            }
             _ if kind == GamepadKind::Ps4 => "touchpad:b11,",
             _ if kind == GamepadKind::Ps5 => "touchpad:b11,misc1:b12,",
             _ => "",
@@ -246,6 +254,50 @@ impl Mapping {
         );
         Self::new("*", &fields, guid)
     }
+}
+
+/// The mapping for a controller of Nintendo's that doesn't have all the usual
+/// parts. `model` is what the controller says that it is.
+fn nintendo_fields(model: u8) -> Option<&'static str> {
+    Some(match model {
+        // Joy-Cons, held sideways.
+        1 => {
+            "a:b0,b:b1,guide:b5,leftshoulder:b9,leftstick:b7,leftx:a0,lefty:a1,rightshoulder:b10,\
+             start:b6,x:b2,y:b3,paddle2:b13,paddle4:b15,"
+        }
+        2 => {
+            "a:b0,b:b1,guide:b5,leftshoulder:b9,leftstick:b7,leftx:a0,lefty:a1,rightshoulder:b10,\
+             start:b6,x:b2,y:b3,paddle1:b12,paddle3:b14,"
+        }
+        // The second Famicom controller has no start and select.
+        8 => {
+            "a:b0,b:b1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b9,\
+             rightshoulder:b10,"
+        }
+        // The first one, and those of the NES.
+        7 | 9 | 10 => {
+            "a:b0,b:b1,back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b9,\
+             rightshoulder:b10,start:b6,"
+        }
+        // SNES.
+        11 => {
+            "a:b0,b:b1,back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b9,\
+             lefttrigger:a4,rightshoulder:b10,righttrigger:a5,start:b6,x:b2,y:b3,\
+             hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,"
+        }
+        // N64.
+        12 => {
+            "a:b0,b:b1,back:b3,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,\
+             leftshoulder:b9,lefttrigger:a4,leftx:a0,lefty:a1,misc1:b11,misc2:b4,\
+             rightshoulder:b10,righttrigger:b7,start:b6,x:a5,y:b2,"
+        }
+        // Genesis.
+        13 => {
+            "a:b0,b:b1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,leftshoulder:b9,\
+             rightshoulder:b10,righttrigger:a5,start:b6,x:b2,y:b3,misc1:b11,"
+        }
+        _ => return None,
+    })
 }
 
 /// The value of a field such as `platform`.
@@ -468,11 +520,11 @@ impl MappingDb {
     /// The mapping for a controller, `SDL_PrivateGetGamepadMappingForGUID`.
     #[cfg(test)]
     pub fn get(&self, guid: Guid) -> Mapping {
-        self.get_for(guid, GamepadKind::Standard)
+        self.get_for(guid, None)
     }
 
     /// The best mapping for a controller. `kind` is what its driver says.
-    pub fn get_for(&self, guid: Guid, kind: GamepadKind) -> Mapping {
+    pub fn get_for(&self, guid: Guid, kind: Option<GamepadKind>) -> Mapping {
         let entry = [(true, true), (true, false), (false, true), (false, false)]
             .into_iter()
             .find_map(|(match_version, match_crc)| self.find(guid, match_version, match_crc));

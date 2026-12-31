@@ -11,7 +11,6 @@ use std::time::Duration;
 use super::{Driver, Start, hat_from_clock};
 use crate::hid::{HidDevice, HidInfo};
 use crate::joystick::{Joystick, hat};
-use crate::types::GamepadKind;
 
 pub(crate) const REPORT_LENGTH: usize = 4;
 
@@ -49,7 +48,9 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         }),
         name: None,
         serial: None,
-        kind: GamepadKind::Standard,
+        kind: None,
+        ids: None,
+        guid_type: 0,
     })
 }
 

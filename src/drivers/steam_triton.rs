@@ -11,7 +11,7 @@ use super::{Driver, Start};
 use crate::hid::{HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::{Joystick, hat};
-use crate::types::{Battery, Button, GamepadKind, PowerState, Sensor};
+use crate::types::{Battery, Button, PowerState, Sensor};
 
 const REPORT_STATE: u8 = 0x42;
 const REPORT_BATTERY: u8 = 0x43;
@@ -115,7 +115,9 @@ pub(super) fn start(info: &HidInfo, _: &dyn HidDevice) -> Option<Start> {
         }),
         name: Some("Steam Controller"),
         serial: None,
-        kind: GamepadKind::Standard,
+        kind: None,
+        ids: None,
+        guid_type: 0,
     })
 }
 

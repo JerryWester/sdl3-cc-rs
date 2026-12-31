@@ -2,6 +2,47 @@
 
 pub const VENDOR_8BITDO: u16 = 0x2dc8;
 pub const VENDOR_VALVE: u16 = 0x28de;
+pub const VENDOR_NINTENDO: u16 = 0x057e;
+pub const SWITCH_JOYCON_LEFT: u16 = 0x2006;
+pub const SWITCH_JOYCON_RIGHT: u16 = 0x2007;
+pub const SWITCH_PRO: u16 = 0x2009;
+pub const SWITCH_JOYCON_GRIP: u16 = 0x200e;
+pub const SNES_CONTROLLER: u16 = 0x2017;
+pub const N64_CONTROLLER: u16 = 0x2019;
+pub const GENESIS_CONTROLLER: u16 = 0x201e;
+pub const HORIPAD_S: (u16, u16) = (0x0f0d, 0x00dc);
+pub const PDP_REALMZ_WIRELESS: (u16, u16) = (0x0e6f, 0x018c);
+/// Controllers for the Switch that only send reports.
+pub const SWITCH_INPUT_ONLY: [(u16, u16); 20] = [
+    (0x0e6f, 0x0180),
+    (0x0e6f, 0x0181),
+    (0x0e6f, 0x0184),
+    (0x0e6f, 0x0185),
+    (0x0e6f, 0x0187),
+    (0x0e6f, 0x0188),
+    (0x0f0d, 0x0092),
+    (0x0f0d, 0x00aa),
+    (0x0f0d, 0x00c1),
+    (0x0f0d, 0x00f0),
+    (0x20d6, 0xa711),
+    (0x20d6, 0xa712),
+    (0x20d6, 0xa713),
+    (0x20d6, 0xa714),
+    (0x20d6, 0xa715),
+    (0x20d6, 0xa716),
+    (0x20d6, 0xa718),
+    (0x33dd, 0x0001),
+    (0x33dd, 0x0002),
+    (0x33dd, 0x0003),
+];
+/// Those of them that look like a GameCube controller.
+pub const SWITCH_GAMECUBE_STYLE: [(u16, u16); 2] = [(0x0e6f, 0x0185), (0x20d6, 0xa711)];
+
+pub const LOGITECH_CHILLSTREAM: (u16, u16) = (0x046d, 0xcad1);
+pub const SAITEK_CYBORG_V3: (u16, u16) = (0x06a3, 0xf622);
+/// Not one of Nintendo's, the company is called so too.
+pub const SWITCH_RETRO_CONTROLLER: (u16, u16) = (0x2563, 0x0575);
+
 pub const VENDOR_SONY: u16 = 0x054c;
 pub const VENDOR_NACON_ALT: u16 = 0x3285;
 pub const VENDOR_PDP: u16 = 0x0e6f;

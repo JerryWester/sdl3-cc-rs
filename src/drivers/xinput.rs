@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::{Driver, Start};
 use crate::hid::{HidDevice, HidInfo};
 use crate::joystick::{Joystick, hat};
-use crate::types::{Battery, GamepadKind, PowerState};
+use crate::types::{Battery, PowerState};
 
 pub(crate) const REPORT_LENGTH: usize = 14;
 
@@ -39,7 +39,9 @@ pub(super) fn start(_: &HidInfo, _: &dyn HidDevice) -> Option<Start> {
         driver: Box::new(XInputDriver),
         name: None,
         serial: None,
-        kind: GamepadKind::Standard,
+        kind: None,
+        ids: None,
+        guid_type: 0,
     })
 }
 
