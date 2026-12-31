@@ -101,3 +101,16 @@ pub const ULTIMATE_2C_WIRELESS: u16 = 0x301b;
 pub const ULTIMATE_2C_WIRELESS_2_4G: u16 = 0x301c;
 pub const ULTIMATE_2C_WIRED: u16 = 0x301d;
 pub const ULTIMATE_3: u16 = 0x202f;
+
+pub const VENDOR_AMAZON: u16 = 0x1949;
+pub const VENDOR_AMAZON_BLUETOOTH: u16 = 0x0171;
+pub const VENDOR_GOOGLE: u16 = 0x18d1;
+pub const VENDOR_NVIDIA: u16 = 0x0955;
+pub const VENDOR_HORI: u16 = 0x0f0d;
+pub const LUNA_CONTROLLER: u16 = 0x0419;
+pub const STADIA_CONTROLLER: u16 = 0x9400;
+pub const SHIELD_CONTROLLER_V103: u16 = 0x7210;
+pub const SHIELD_CONTROLLER_V104: u16 = 0x7214;
+pub const HORI_STEAM: u16 = 0x01ab;
+pub const HORI_STEAM_BLUETOOTH: u16 = 0x0196;
+pub const STEAM_DECK: u16 = 0x1205;

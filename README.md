@@ -24,6 +24,8 @@ is not the original, and SDL's authors have nothing to do with it.
 | Steam Controllers of 2015 and 2026 | No |
 | PS4 and PS5 controllers, those of other companies too | No |
 | PS3 controllers of other companies | No |
+| The Steam Deck's built-in controls | No |
+| Amazon Luna, Google Stadia, NVIDIA SHIELD and Hori's HORIPAD for Steam | No |
 | Switch controllers, Joy-Cons, and Nintendo's NES, SNES, N64 and Genesis controllers | No |
 | Other controllers (DirectInput) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
@@ -51,9 +53,9 @@ which player it is. The touchpad is only a button so far. Over Bluetooth, the
 controller is told to send its motion sensors too. Until it is turned off, other
 programs that don't know this can't read it.
 
-**Switch controllers** work with a cable and over Bluetooth. Each Joy-Con is a
-small gamepad of its own, held sideways. SDL can also make one gamepad of two,
-which is missing here. Over Bluetooth, the battery is only known once a program
+**Switch controllers** work with a cable and over Bluetooth. A left and a
+right Joy-Con are one gamepad together, and a single one is a small gamepad,
+held sideways. `Gamepads::set_joycon_pairs` turns pairs off. Over Bluetooth, the battery is only known once a program
 has turned on a motion sensor, except for Joy-Cons.
 
 **Other controllers** are read with DirectInput, which has no motion sensors and

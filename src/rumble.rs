@@ -14,8 +14,18 @@ const PAUSE: Duration = Duration::from_millis(10);
 struct Request {
     device: Arc<dyn HidDevice>,
     data: Vec<u8>,
+    rules: Rules,
+}
+
+/// How to send reports to a device.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Rules {
+    /// A report takes the place of a waiting one if as many bytes are the same.
+    pub header: usize,
     /// The shortest time since the last report to the same device.
-    interval: Duration,
+    pub interval: Duration,
+    /// Whether they are feature reports instead of output reports.
+    pub is_feature: bool,
 }
 
 #[derive(Default)]
@@ -59,12 +69,18 @@ impl Shared {
             let pauses: Vec<_> = requests.map(|one| state.pause(one, now)).collect();
             let next = pauses.iter().position(Duration::is_zero);
             if let Some(request) = next.and_then(|index| state.requests.remove(index)) {
-                if !request.interval.is_zero() {
+                let Rules { interval, .. } = request.rules;
+                if !interval.is_zero() {
                     let device = Arc::downgrade(&request.device);
-                    state.ready_at.push((device, now + request.interval));
+                    state.ready_at.push((device, now + interval));
                 }
                 drop(state);
-                if let Err(err) = request.device.write(&request.data) {
+                let result = if request.rules.is_feature {
+                    request.device.send_feature_report(&request.data)
+                } else {
+                    request.device.write(&request.data)
+                };
+                if let Err(err) = result {
                     log::debug!("could not send rumble: {err}");
                 }
                 drop(request);
@@ -92,15 +108,8 @@ impl Shared {
 pub(crate) struct Rumbler(Arc<Shared>);
 
 impl Rumbler {
-    /// Writes `data` soon, in place of a waiting report with the same first
-    /// `header` bytes.
-    pub fn send(
-        &self,
-        device: &Arc<dyn HidDevice>,
-        data: Vec<u8>,
-        header: usize,
-        interval: Duration,
-    ) {
+    /// Writes `data` soon.
+    pub fn send(&self, device: &Arc<dyn HidDevice>, data: Vec<u8>, rules: Rules) {
         let mut state = self.0.lock();
         if state.is_stopping {
             return;
@@ -110,7 +119,7 @@ impl Rumbler {
         let mut waiting = waiting.filter(|request| Arc::ptr_eq(&request.device, device));
         if let Some(request) = waiting.next()
             && request.data.len() == data.len()
-            && request.data.get(..header) == data.get(..header)
+            && request.data.get(..rules.header) == data.get(..rules.header)
         {
             request.data = data;
             return;
@@ -118,7 +127,7 @@ impl Rumbler {
         state.requests.push_back(Request {
             device: device.clone(),
             data,
-            interval,
+            rules,
         });
         if state.thread.is_none() {
             let shared = self.0.clone();
@@ -160,10 +169,15 @@ mod tests {
         let devices: [Arc<dyn HidDevice>; 2] = [slow.clone(), fast.clone()];
         let rumbler = Rumbler::default();
         let interval = Duration::from_millis(200);
+        let rules = |interval| Rules {
+            header: 1,
+            interval,
+            is_feature: false,
+        };
         let start = Instant::now();
-        rumbler.send(&devices[0], vec![1], 1, interval);
-        rumbler.send(&devices[0], vec![2], 1, interval);
-        rumbler.send(&devices[1], vec![3], 1, Duration::ZERO);
+        rumbler.send(&devices[0], vec![1], rules(interval));
+        rumbler.send(&devices[0], vec![2], rules(interval));
+        rumbler.send(&devices[1], vec![3], rules(Duration::ZERO));
         while fast.written.lock().unwrap().is_empty() {
             thread::yield_now();
         }

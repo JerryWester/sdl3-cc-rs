@@ -12,9 +12,14 @@ use crate::types::{Battery, GamepadKind};
 
 mod eightbitdo;
 pub(crate) mod generic;
+mod luna;
 mod playstation;
 mod ps3;
+mod shield;
+mod stadia;
 mod steam;
+mod steam_deck;
+mod steam_hori;
 mod steam_triton;
 pub(crate) mod switch;
 pub(crate) mod xinput;
@@ -78,6 +83,11 @@ pub(crate) trait Driver: Send {
         Duration::ZERO
     }
 
+    /// Whether reports are feature reports instead of output reports.
+    fn rumbles_with_features(&self) -> bool {
+        false
+    }
+
     /// Called when the first sensor is turned on or the last one off.
     fn set_sensors_enabled(
         &mut self,
@@ -130,10 +140,15 @@ type IsSupportedFn = fn(&HidInfo) -> bool;
 /// `None` if the device turns out to be something else.
 type StartFn = fn(&HidInfo, &dyn HidDevice) -> Option<Start>;
 
-const DRIVERS: [(IsSupportedFn, StartFn); 6] = [
+const DRIVERS: [(IsSupportedFn, StartFn); 11] = [
+    (luna::is_supported, luna::start),
+    (shield::is_supported, shield::start),
     (ps3::is_supported, ps3::start),
     (playstation::is_supported, playstation::start),
+    (stadia::is_supported, stadia::start),
     (steam::is_supported, steam::start),
+    (steam_hori::is_supported, steam_hori::start),
+    (steam_deck::is_supported, steam_deck::start),
     (steam_triton::is_supported, steam_triton::start),
     (switch::is_supported, switch::start),
     (eightbitdo::is_supported, eightbitdo::start),
@@ -192,6 +207,13 @@ const SAITEK_SIDE_PANEL: (u16, u16) = (0x0738, 0x2218);
 fn can_ask_for_playstation(info: &HidInfo) -> bool {
     ASKED_VENDORS.contains(&info.vendor_id)
         && (info.vendor_id, info.product_id) != SAITEK_SIDE_PANEL
+}
+
+/// Sends buttons, for each of which there are the byte, the bit and its number.
+fn send_buttons(joystick: &mut Joystick, data: &[u8], buttons: &[(usize, u8, usize)]) {
+    for &(byte, mask, button) in buttons {
+        joystick.send_button(button, data[byte] & mask != 0);
+    }
 }
 
 /// `HIDAPI_RemapVal`.

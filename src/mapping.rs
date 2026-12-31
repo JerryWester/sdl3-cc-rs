@@ -236,6 +236,19 @@ impl Mapping {
             (VENDOR_VALVE, product_id) if STEAM_CONTROLLERS.contains(&product_id) => {
                 "paddle1:b11,paddle2:b12,"
             }
+            (VENDOR_VALVE, STEAM_DECK) => {
+                "misc1:b11,paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,touchpad:b17,\
+                 misc2:b16,misc3:b19,misc4:b18,"
+            }
+            (VENDOR_HORI, HORI_STEAM | HORI_STEAM_BLUETOOTH) => {
+                "paddle1:b13,paddle2:b12,paddle3:b15,paddle4:b14,misc1:b11,misc3:b16,misc4:b17,"
+            }
+            (VENDOR_AMAZON | VENDOR_AMAZON_BLUETOOTH, LUNA_CONTROLLER) => "misc1:b11,",
+            (VENDOR_GOOGLE, STADIA_CONTROLLER) => "misc1:b11,misc2:b12,",
+            (VENDOR_NVIDIA, SHIELD_CONTROLLER_V103) => {
+                "misc1:b11,touchpad:b12,misc2:b13,misc3:b14,"
+            }
+            (VENDOR_NVIDIA, SHIELD_CONTROLLER_V104) => "misc1:b11,",
             (VENDOR_SONY, DS5_EDGE) => {
                 "touchpad:b11,misc1:b12,paddle1:b16,paddle2:b15,paddle3:b14,paddle4:b13,"
             }

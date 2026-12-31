@@ -11,7 +11,7 @@ use crate::drivers::{Driver, Start};
 use crate::hid::{Bus, HidDevice, HidInfo, Source};
 use crate::joystick::{Change, Joystick};
 use crate::mapping::{Binding, Input, Mapping, MappingDb, Output, is_between};
-use crate::rumble::Rumbler;
+use crate::rumble::{Rules, Rumbler};
 use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, GamepadKind, Sensor};
 use crate::{Error, Event, EventKind, Guid, models, names};
 
@@ -493,9 +493,12 @@ impl Gamepad {
     }
 
     fn send_report(&self, report: Vec<u8>) {
-        let header = self.driver.report_header_length();
-        let interval = self.driver.rumble_interval();
-        self.rumbler.send(&self.device, report, header, interval);
+        let rules = Rules {
+            header: self.driver.report_header_length(),
+            interval: self.driver.rumble_interval(),
+            is_feature: self.driver.rumbles_with_features(),
+        };
+        self.rumbler.send(&self.device, report, rules);
     }
 
     /// `SDL_RumbleJoystick`.
