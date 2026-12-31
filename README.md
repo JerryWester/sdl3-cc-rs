@@ -13,22 +13,28 @@ is not the original, and SDL's authors have nothing to do with it.
 
 | | State |
 | --- | --- |
-| Windows | HID controllers with a driver from the table below |
+| Windows | Xbox controllers and those that behave like one, and the 8BitDo controllers in the table below |
 | Linux, browsers | Planned, `Gamepads::new` returns an error |
-| Xbox (XInput) and generic controllers | Planned |
+| Other controllers, such as those for PlayStation and Switch | Planned |
 
 | Controller | Tested with a real one |
 | --- | --- |
-| 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth (Home button not checked) |
+| 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth |
+| Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
 Buttons (those on the back too), sticks, triggers, rumble, gyroscope,
 accelerometer, battery and hotplug are there, as far as the controller has them.
 
-An **8BitDo Ultimate 2** has to be in DInput mode or connected over Bluetooth.
-For DInput mode, hold B and Home while turning it on. In XInput mode Windows
-takes it for an Xbox controller, which this crate can't read yet. Rumble, motion
-sensors and battery need the controller's firmware 1.03 or newer.
+An **8BitDo Ultimate 2** has all its parts only in DInput mode or over
+Bluetooth. For DInput mode, hold B and Home while turning it on. In Xbox mode
+Windows takes it for an Xbox controller, which has no back buttons and no motion
+sensors. Outside of Xbox mode, rumble, motion sensors and battery need the
+controller's firmware 1.03 or newer.
+
+**Xbox controllers** are limited by XInput: at most four at a time, no rumble in
+the triggers, and no Share button or paddles. SDL has the same limits unless it
+is told to use another way.
 
 ## Using it
 

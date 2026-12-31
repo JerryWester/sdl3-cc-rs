@@ -6,6 +6,8 @@ use std::time::Duration;
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod xinput;
 
 /// How a controller is connected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -32,6 +34,9 @@ pub(crate) struct HidInfo {
     pub manufacturer: String,
     pub product: String,
     pub bus: Bus,
+    /// For a controller that XInput reads: the kind of device, one of
+    /// `XINPUT_DEVSUBTYPE_*`. Its reports are those of `drivers::xinput`.
+    pub xinput: Option<u8>,
 }
 
 /// The largest report of any supported controller, `USB_PACKET_LENGTH`.

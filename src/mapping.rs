@@ -127,6 +127,11 @@ fn half_range(half: Option<char>) -> (i32, i32) {
     }
 }
 
+/// The parts of all XInput controllers, from SDL's `SDL_gamepad_db.h`.
+const XINPUT: &str = "a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,\
+    guide:b10,leftshoulder:b4,leftstick:b8,lefttrigger:a2,leftx:a0,lefty:a1,\
+    rightshoulder:b5,rightstick:b9,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,";
+
 /// How one controller's parts are named.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mapping {
@@ -315,6 +320,8 @@ struct Entry {
 #[derive(Debug, Default)]
 pub(crate) struct MappingDb {
     entries: Vec<Entry>,
+    /// For all XInput controllers that have none of their own.
+    xinput: Option<Entry>,
 }
 
 impl MappingDb {
@@ -327,7 +334,12 @@ impl MappingDb {
         else {
             return Err(invalid());
         };
-        let mut guid: Guid = guid.parse()?;
+        let is_xinput = guid.eq_ignore_ascii_case("xinput");
+        let mut guid: Guid = if is_xinput {
+            Guid::default()
+        } else {
+            guid.parse()?
+        };
         let mut fields = fields.trim().to_owned();
 
         if let Some(hint) = field(&fields, "hint") {
@@ -357,6 +369,10 @@ impl MappingDb {
             name: name.to_owned(),
             fields,
         };
+        if is_xinput {
+            self.xinput = Some(entry);
+            return Ok(true);
+        }
         let old = self.entries.iter_mut();
         match old
             .into_iter()
@@ -417,6 +433,10 @@ impl MappingDb {
             .find_map(|(match_version, match_crc)| self.find(guid, match_version, match_crc));
         match entry {
             Some(entry) => Mapping::new(&entry.name, &entry.fields, guid),
+            None if guid.is_xinput() => match &self.xinput {
+                Some(entry) => Mapping::new(&entry.name, &entry.fields, guid),
+                None => Mapping::new("*", XINPUT, guid),
+            },
             None => Mapping::for_hid(guid),
         }
     }

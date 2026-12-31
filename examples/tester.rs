@@ -56,7 +56,8 @@ fn main() -> Result<(), Error> {
     let mut gamepads = Gamepads::new()?;
     if gamepads.iter().next().is_none() {
         println!("No controller found yet. Connect one now.");
-        println!("An 8BitDo Ultimate 2 has to be in DInput mode: hold B and Home to turn it on.");
+        println!("8BitDo controllers have more buttons and sensors in DInput mode than in");
+        println!("Xbox mode: hold B and Home to turn on an Ultimate 2 that way.");
     }
 
     let mut seen: Option<Seen> = None;

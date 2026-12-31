@@ -26,7 +26,7 @@ made nor endorsed by the authors of SDL. The original notice is:
 
 The changes made for sdl3-cc-rs are under the same terms.
 
-src/names.rs also contains data from SDL's controller_list.h, which is
+src/models.rs contains data from SDL's controller_list.h, which is
 Copyright (C) Valve Corporation, under the same terms.
 
 src/hid/windows.rs is translated from HIDAPI, which SDL bundles. It is used

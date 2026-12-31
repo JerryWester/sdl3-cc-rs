@@ -307,3 +307,99 @@ fn raw_events_and_focus() {
     assert_eq!(events(&mut gamepads), [button(Button::East, false)]);
     assert_eq!(gamepads.iter().next().unwrap().battery(), Some(battery));
 }
+
+fn xinput_info(product_id: u16) -> HidInfo {
+    HidInfo {
+        path: "XInput#0".to_owned(),
+        vendor_id: VENDOR_8BITDO,
+        product_id,
+        version: 0x0114,
+        product: "XInput Controller #1".to_owned(),
+        xinput: Some(1),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn xinput_controllers_work_like_others() {
+    let (system, device) = (
+        Arc::new(FakeSystem::default()),
+        Arc::new(FakeDevice::default()),
+    );
+    system.plug(xinput_info(0x310b), &device);
+    let mut gamepads = Gamepads::with_backend(Box::new(system));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "XInput Controller #1");
+    assert_eq!(gamepad.kind(), GamepadKind::XboxOne);
+    assert!(
+        gamepad
+            .guid()
+            .to_string()
+            .ends_with("c82d00000b31000014017801")
+    );
+    assert!(!gamepad.has_button(Button::LeftPaddle1));
+    for &axis in Axis::ALL {
+        assert_eq!(gamepad.axis(axis), 0, "{axis:?}");
+    }
+    events(&mut gamepads);
+
+    // A, Guide, left and up. The left trigger is pulled and both sticks are up.
+    let mut report = [0; 14];
+    report[..4].copy_from_slice(&[0x05, 0x14, 255, 0]);
+    report[6..8].copy_from_slice(&i16::MAX.to_le_bytes());
+    report[10..12].copy_from_slice(&i16::MAX.to_le_bytes());
+    report[12..].copy_from_slice(&[3, 2]);
+    device.push(&report);
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    let pressed: Vec<_> = Button::ALL
+        .iter()
+        .filter(|&&button| gamepad.is_pressed(button))
+        .collect();
+    assert_eq!(
+        pressed,
+        [
+            &Button::South,
+            &Button::Guide,
+            &Button::DpadUp,
+            &Button::DpadLeft
+        ]
+    );
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 0);
+    assert_eq!(gamepad.axis(Axis::LeftX), 0);
+    assert_eq!(gamepad.axis(Axis::LeftY), -32768);
+    assert_eq!(gamepad.axis(Axis::RightY), -32768);
+    let battery = Battery {
+        state: PowerState::Discharging,
+        percent: 70,
+    };
+    assert_eq!(gamepad.battery(), Some(battery));
+
+    gamepad.rumble(0x1234, 0x5678, None).unwrap();
+    drop(gamepads);
+    let written = device.written.lock().unwrap();
+    assert_eq!(written.last().unwrap(), &[0; 5]);
+    assert!(written.len() == 1 || written[0] == [0, 0x34, 0x12, 0x78, 0x56]);
+}
+
+#[test]
+fn own_drivers_are_better_than_xinput() {
+    let system = Arc::new(FakeSystem::default());
+    system.plug(info("one"), &device());
+    system.plug(xinput_info(ULTIMATE_2_WIRELESS), &device());
+    let gamepads = Gamepads::with_backend(Box::new(system));
+    let paths: Vec<_> = gamepads.iter().map(Gamepad::path).collect();
+    assert_eq!(paths, ["one"]);
+}
+
+#[test]
+fn xinput_can_have_another_mapping() {
+    let system = Arc::new(FakeSystem::default());
+    system.plug(xinput_info(0x310b), &Arc::new(FakeDevice::default()));
+    let mut gamepads = Gamepads::with_backend(Box::new(system));
+    gamepads.add_mapping("xinput,Pad,a:b1,b:b0,").unwrap();
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "Pad");
+    assert!(!gamepad.has_button(Button::West));
+}

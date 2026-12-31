@@ -7,6 +7,7 @@ use crate::hid::{HidDevice, HidInfo};
 use crate::joystick::Joystick;
 
 mod eightbitdo;
+pub(crate) mod xinput;
 
 /// What reads one open controller.
 pub(crate) trait Driver: Send {
@@ -47,6 +48,9 @@ pub(crate) type StartFn = fn(&HidInfo, &dyn HidDevice) -> Start;
 
 /// The driver for a controller, if one of them knows it.
 pub(crate) fn find(info: &HidInfo) -> Option<StartFn> {
+    if info.xinput.is_some() {
+        return Some(xinput::start);
+    }
     eightbitdo::is_supported(info).then_some(eightbitdo::start as StartFn)
 }
 
