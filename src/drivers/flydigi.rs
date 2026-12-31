@@ -217,6 +217,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         ids: None,
         guid_type: model as u8,
         guid_version: None,
+        mapping: None,
     })
 }
 

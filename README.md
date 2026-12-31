@@ -14,7 +14,8 @@ is not the original, and SDL's authors have nothing to do with it.
 | | State |
 | --- | --- |
 | Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
-| Linux, browsers | Planned, `Gamepads::new` returns an error |
+| Linux | All controllers, as on Windows. Not tried on a real system yet |
+| macOS, browsers | Planned, `Gamepads::new` returns an error |
 | SDL's other drivers, such as those for the Switch 2, the Wii and Nintendo's own GameCube adapter | Planned |
 
 | Controller | Tested with a real one |
@@ -31,7 +32,7 @@ is not the original, and SDL's authors have nothing to do with it.
 | ZUIKI's MASCON PRO and EVOTOP | No |
 | GameCube controllers at an adapter in PC mode | No |
 | Switch controllers, Joy-Cons, and Nintendo's NES, SNES, N64 and Genesis controllers | No |
-| Other controllers (DirectInput) | No |
+| Other controllers (DirectInput on Windows, evdev on Linux) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
 Buttons (those on the back too), sticks, triggers, rumble, gyroscope,
@@ -46,7 +47,7 @@ Windows takes it for an Xbox controller, which has no back buttons and no motion
 sensors. Outside of Xbox mode, rumble, motion sensors and battery need the
 controller's firmware 1.03 or newer.
 
-**Xbox controllers** are limited by XInput: at most four at a time, no rumble in
+**Xbox controllers** are limited by XInput on Windows: at most four at a time, no rumble in
 the triggers, and no Share button or paddles. SDL has the same limits unless it
 is told to use another way.
 
@@ -69,11 +70,20 @@ Joy-Cons.
 **Flydigi's Apex 5, Apex 6 and Vader 5 Pro** need "Allow third-party apps to take
 over mappings" in Flydigi's Space Station, if that is running.
 
-**Other controllers** are read with DirectInput, which has no motion sensors and
-no battery. SDL's 310 mappings tell what their buttons are. A controller that
+**Other controllers** are read with DirectInput on Windows, which has no motion
+sensors and no battery. SDL's 310 mappings tell what their buttons are. A controller that
 isn't in that list only has numbers (`Gamepad::has_mapping`) until the program
 adds a mapping, for example from
 [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB).
+
+**On Linux**, controllers with a driver of their own are read through
+`/dev/hidraw*`. Many systems let only root open these files unless there is a
+udev rule for the controller, such as those that come with Steam (often in a
+package called `steam-devices`). Without one, the controller is read with evdev
+as all others are, which lacks some of its parts. evdev has motion sensors if the
+kernel's driver does, and no battery, and SDL's 283 mappings for Linux tell what
+the buttons are. For a gamepad that isn't in that list, the kernel's names for
+them do. Neither libudev nor any other library is needed.
 
 Under Steam, controllers that Steam Input takes care of are left to it, as in
 SDL.
@@ -113,9 +123,10 @@ It shows what is pressed, rumbles with the triggers and changes the light's colo
 - Devices coming and going are noticed without a window or a message loop.
 - Most of SDL's hints are missing. Those in mappings and those that Steam sets
   are read from the environment.
+- On Linux, what udev tells is read from files, so that libudev isn't needed.
 - Joysticks and wheels are in the same list as gamepads.
 
 ## License
 
-zlib, as SDL. The Windows HID code comes from HIDAPI and is under its BSD-style
+zlib, as SDL. The HID code for Windows and Linux comes from HIDAPI and is under its BSD-style
 license. See [LICENSE](LICENSE) and [licenses](licenses).

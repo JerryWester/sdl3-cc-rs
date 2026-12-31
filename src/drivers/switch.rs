@@ -369,6 +369,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
             ids: None,
             guid_type: 0,
             guid_version: None,
+            mapping: None,
         });
     }
 
@@ -420,6 +421,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         ids: product_id.map(|product_id| (VENDOR_NINTENDO, product_id)),
         guid_type: model as u8,
         guid_version: None,
+        mapping: None,
     })
 }
 

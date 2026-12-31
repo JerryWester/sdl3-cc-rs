@@ -92,7 +92,11 @@ fn main() {
         Ok(file) => *REPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some(file),
         Err(err) => println!("There will be no {REPORT_FILE}: {err}"),
     }
-    print_line(concat!("sdl3-cc-rs tester ", env!("CARGO_PKG_VERSION")));
+    print_line(&format!(
+        "sdl3-cc-rs tester {} for {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    ));
     if let Err(err) = run() {
         print_line(&format!("The test has failed: {err}"));
     }
@@ -110,7 +114,7 @@ fn run() -> Result<(), Error> {
         println!("No controller found yet. Connect one now.");
         println!("8BitDo controllers have more buttons and sensors in DInput mode than in");
         println!("Xbox mode: hold B and Home to turn on an Ultimate 2 that way.");
-        println!("For a Steam Controller, close Steam first.");
+        println!("For a Steam Controller or a Steam Deck, close Steam first.");
     }
 
     let mut seen: Option<Seen> = None;
@@ -223,11 +227,12 @@ fn describe(gamepad: &Gamepad) {
         gamepad.name()
     ));
     print_line(&format!(
-        "  vendor {:04x}, product {:04x}, version {:04x}, {:?}",
+        "  vendor {:04x}, product {:04x}, version {:04x}, {:?}, {}",
         gamepad.vendor_id(),
         gamepad.product_id(),
         gamepad.product_version(),
-        gamepad.bus()
+        gamepad.bus(),
+        gamepad.path()
     ));
     print_line(&format!("  mapping {}", gamepad.mapping()));
     print_line(&format!(

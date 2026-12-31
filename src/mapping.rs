@@ -444,15 +444,18 @@ pub(crate) struct MappingDb {
     xinput: Option<Entry>,
 }
 
-/// SDL's mappings for the controllers that DirectInput reads.
-const DIRECTINPUT: &str = include_str!("mappings/directinput.txt");
+/// SDL's mappings for the controllers that the system reads.
+#[cfg(not(target_os = "linux"))]
+const KNOWN: &str = include_str!("mappings/directinput.txt");
+#[cfg(target_os = "linux")]
+const KNOWN: &str = include_str!("mappings/linux.txt");
 
 impl MappingDb {
     /// Has the mappings that SDL has for this system.
     pub fn with_known() -> Self {
         let mut this = Self::default();
-        if cfg!(any(windows, test)) {
-            for line in DIRECTINPUT.lines().filter(|line| !line.starts_with('#')) {
+        if cfg!(any(windows, target_os = "linux")) {
+            for line in KNOWN.lines().filter(|line| !line.starts_with('#')) {
                 if let Err(err) = this.add(line) {
                     log::warn!("a built-in mapping is broken: {err}");
                 }
@@ -474,7 +477,8 @@ impl MappingDb {
         let mut guid: Guid = if is_xinput {
             Guid::default()
         } else {
-            guid.parse()?
+            // SDL doesn't mind more digits, and has a mapping with some.
+            guid.get(..32).unwrap_or(guid).parse()?
         };
         let mut fields = fields.trim().to_owned();
 
@@ -565,11 +569,17 @@ impl MappingDb {
     /// The mapping for a controller, `SDL_PrivateGetGamepadMappingForGUID`.
     #[cfg(test)]
     pub fn get(&self, guid: Guid) -> Mapping {
-        self.get_for(guid, None)
+        self.get_for(guid, None, None)
     }
 
-    /// The best mapping for a controller. `kind` is what its driver says.
-    pub fn get_for(&self, guid: Guid, kind: Option<GamepadKind>) -> Mapping {
+    /// The best mapping for a controller. `kind` and `fallback`, which has only
+    /// fields, are what its driver says.
+    pub fn get_for(
+        &self,
+        guid: Guid,
+        kind: Option<GamepadKind>,
+        fallback: Option<&str>,
+    ) -> Mapping {
         let entry = [(true, true), (true, false), (false, true), (false, false)]
             .into_iter()
             .find_map(|(match_version, match_crc)| self.find(guid, match_version, match_crc));
@@ -580,7 +590,7 @@ impl MappingDb {
                 None => Mapping::new("*", XINPUT, guid),
             },
             None if guid.is_hid() => Mapping::for_hid(guid, kind),
-            None => Mapping::new("*", "", guid),
+            None => Mapping::new("*", fallback.unwrap_or_default(), guid),
         }
     }
 }
@@ -718,7 +728,7 @@ mod tests {
 
     #[test]
     fn known_mappings_are_complete() {
-        let lines = DIRECTINPUT.lines().filter(|line| !line.starts_with('#'));
+        let lines = KNOWN.lines().filter(|line| !line.starts_with('#'));
         let mut db = MappingDb::default();
         for line in lines {
             db.add(line).unwrap();

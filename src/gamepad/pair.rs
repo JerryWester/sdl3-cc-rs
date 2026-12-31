@@ -195,6 +195,7 @@ impl Gamepad {
             ids: None,
             guid_type: 0,
             guid_version: None,
+            mapping: None,
         };
         Self::new(id, info, Arc::new(NoDevice), start, player, shared)
     }
