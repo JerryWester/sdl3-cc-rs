@@ -147,6 +147,7 @@ impl Gamepad {
                 Guid::new(Bus::Usb, ids, manufacturer, product, Guid::DRIVER_XINPUT)
                     .with_type(subtype)
             }
+            Source::IoKit => Guid::new(Bus::Usb, ids, manufacturer, product, 0),
             Source::DirectInput => {
                 // This is what SDL makes of it.
                 let has_ids = vendor_id != 0 && product_id != 0;

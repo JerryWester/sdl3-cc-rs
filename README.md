@@ -15,7 +15,8 @@ is not the original, and SDL's authors have nothing to do with it.
 | --- | --- |
 | Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
 | Linux | All controllers, as on Windows. Not tried on a real system yet |
-| macOS, browsers | Planned, `Gamepads::new` returns an error |
+| macOS | Most controllers, see below. Not tried on a real system yet |
+| Browsers | Planned, `Gamepads::new` returns an error |
 | SDL's other drivers, such as those for the Switch 2, the Wii and Nintendo's own GameCube adapter | Planned |
 
 | Controller | Tested with a real one |
@@ -24,7 +25,8 @@ is not the original, and SDL's authors have nothing to do with it.
 | Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
 | Steam Controllers of 2015 and 2026 | No |
 | PS4 and PS5 controllers, those of other companies too | No |
-| PS3 controllers of other companies | No |
+| PS3 controllers of other companies, and on macOS Sony's own | No |
+| Xbox controllers over Bluetooth on macOS | No |
 | The Steam Deck's built-in controls | No |
 | Amazon Luna, Google Stadia, NVIDIA SHIELD and Hori's HORIPAD for Steam | No |
 | Flydigi's Apex and Vader controllers | No |
@@ -32,7 +34,7 @@ is not the original, and SDL's authors have nothing to do with it.
 | ZUIKI's MASCON PRO and EVOTOP | No |
 | GameCube controllers at an adapter in PC mode | No |
 | Switch controllers, Joy-Cons, and Nintendo's NES, SNES, N64 and Genesis controllers | No |
-| Other controllers (DirectInput on Windows, evdev on Linux) | No |
+| Other controllers (DirectInput on Windows, evdev on Linux, IOKit on macOS) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
 Buttons (those on the back too), sticks, triggers, rumble, gyroscope,
@@ -85,6 +87,11 @@ kernel's driver does, and no battery, and SDL's 283 mappings for Linux tell what
 the buttons are. For a gamepad that isn't in that list, the kernel's names for
 them do. Neither libudev nor any other library is needed.
 
+**On macOS**, Xbox controllers only work over Bluetooth. With a cable, macOS has
+them only in its GameController framework, which this doesn't use yet. Controllers
+without a driver of their own can't rumble there, and neither can the SHIELD and
+the Luna. SDL's 150 mappings for macOS tell what the buttons are.
+
 Under Steam, controllers that Steam Input takes care of are left to it, as in
 SDL.
 
@@ -128,5 +135,5 @@ It shows what is pressed, rumbles with the triggers and changes the light's colo
 
 ## License
 
-zlib, as SDL. The HID code for Windows and Linux comes from HIDAPI and is under its BSD-style
+zlib, as SDL. The HID code for Windows, Linux and macOS comes from HIDAPI and is under its BSD-style
 license. See [LICENSE](LICENSE) and [licenses](licenses).

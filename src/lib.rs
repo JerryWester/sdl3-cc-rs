@@ -5,7 +5,8 @@
 //! controllers directly over HID, so it knows parts of them that the system
 //! doesn't, such as the buttons on the back. The system reads the others: on
 //! Windows with XInput those that behave like an Xbox controller and with
-//! DirectInput the rest, and on Linux with evdev all of them. On other systems
+//! DirectInput the rest, on Linux with evdev all of them, and on macOS with
+//! IOKit all but Xbox controllers with a cable. On other systems
 //! [`Gamepads::new`] returns [`Error::UnsupportedPlatform`].
 //!
 //! ```no_run
@@ -240,7 +241,7 @@ impl Gamepads {
     ///
     /// # Errors
     ///
-    /// [`Error::UnsupportedPlatform`] anywhere but on Windows and Linux, or
+    /// [`Error::UnsupportedPlatform`] anywhere but on Windows, Linux and macOS, or
     /// [`Error::Io`] if Windows doesn't tell about devices.
     pub fn new() -> Result<Self> {
         Ok(Self::with_backend(hid::system_backend()?))

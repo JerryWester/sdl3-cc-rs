@@ -122,7 +122,8 @@ impl Driver for Luna {
     /// SDL says so for USB too, where nothing happens, because both have the
     /// same product id.
     fn can_rumble(&self) -> bool {
-        true
+        // There it blocks for a long time and then fails.
+        !cfg!(target_os = "macos")
     }
 
     /// As for Xbox One controllers over Bluetooth, from 0 to 100.

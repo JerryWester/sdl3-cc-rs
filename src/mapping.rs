@@ -272,6 +272,10 @@ impl Mapping {
             _ if kind == GamepadKind::SwitchPro || SWITCH_GAMECUBE_STYLE.contains(&id) => {
                 "misc1:b11,"
             }
+            _ if XBOX_ELITE_2_BLUETOOTH.contains(&id) => {
+                "paddle1:b11,paddle2:b13,paddle3:b12,paddle4:b14,"
+            }
+            XBOX_SERIES_BLUETOOTH => "misc1:b11,",
             _ if kind == GamepadKind::Ps4 => "touchpad:b11,",
             _ if kind == GamepadKind::Ps5 => "touchpad:b11,misc1:b12,",
             _ => "",
@@ -445,16 +449,18 @@ pub(crate) struct MappingDb {
 }
 
 /// SDL's mappings for the controllers that the system reads.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const KNOWN: &str = include_str!("mappings/directinput.txt");
 #[cfg(target_os = "linux")]
 const KNOWN: &str = include_str!("mappings/linux.txt");
+#[cfg(target_os = "macos")]
+const KNOWN: &str = include_str!("mappings/macos.txt");
 
 impl MappingDb {
     /// Has the mappings that SDL has for this system.
     pub fn with_known() -> Self {
         let mut this = Self::default();
-        if cfg!(any(windows, target_os = "linux")) {
+        if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             for line in KNOWN.lines().filter(|line| !line.starts_with('#')) {
                 if let Err(err) = this.add(line) {
                     log::warn!("a built-in mapping is broken: {err}");
@@ -733,7 +739,7 @@ mod tests {
         for line in lines {
             db.add(line).unwrap();
         }
-        assert!(db.entries.len() > 280, "{}", db.entries.len());
+        assert!(db.entries.len() > 130, "{}", db.entries.len());
         for entry in &db.entries {
             let mapping = db.get(entry.guid.with_crc(entry.crc.unwrap_or(0)));
             assert!(!mapping.bindings.is_empty(), "{entry:?}");
