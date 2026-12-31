@@ -18,6 +18,9 @@ impl Guid {
     /// The driver that the id is from: `h` for those that read HID reports.
     pub(crate) const DRIVER_HID: u8 = b'h';
 
+    /// The driver that the id is from: `x` for XInput.
+    pub(crate) const DRIVER_XINPUT: u8 = b'x';
+
     /// `SDL_CreateJoystickGUID`, for devices that have a vendor id.
     pub(crate) fn new(
         bus: Bus,
@@ -94,6 +97,17 @@ impl Guid {
     pub(crate) fn without_version(mut self) -> Self {
         self.set(6, 0);
         self
+    }
+
+    /// Marks this as from XInput, for one of its kinds of devices.
+    pub(crate) fn with_xinput(mut self, subtype: u8) -> Self {
+        self.0[14] = Self::DRIVER_XINPUT;
+        self.0[15] = subtype;
+        self
+    }
+
+    pub(crate) fn is_xinput(&self) -> bool {
+        self.0[14] == Self::DRIVER_XINPUT
     }
 
     pub(crate) fn is_hid(&self) -> bool {

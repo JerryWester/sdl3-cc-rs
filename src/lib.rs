@@ -2,9 +2,10 @@
 //! toolchain.
 //!
 //! This is a port of parts of SDL 3.4.22, not the original. It talks to
-//! controllers directly over HID, so it knows buttons that Windows doesn't,
-//! such as those on the back. So far there are only the 8BitDo controllers of
-//! SDL's driver, and only Windows. On other systems [`Gamepads::new`] returns
+//! 8BitDo controllers directly over HID, so it knows buttons that Windows
+//! doesn't, such as those on the back. Xbox controllers, and all others that
+//! behave like one, are read with XInput. Other controllers are still missing.
+//! So far this is only for Windows. On other systems [`Gamepads::new`] returns
 //! [`Error::UnsupportedPlatform`].
 //!
 //! ```no_run
@@ -41,6 +42,7 @@ mod hid;
 mod ids;
 mod joystick;
 mod mapping;
+mod models;
 mod names;
 mod rumble;
 mod types;
@@ -375,9 +377,20 @@ impl Gamepads {
                 is_present
             }
         });
-        for info in found {
+        for info in &found {
+            // As in SDL, a driver of ours knows more than XInput does.
+            let is_same_model = |other: &HidInfo| {
+                (other.vendor_id, other.product_id) == (info.vendor_id, info.product_id)
+            };
+            let is_better = |other: &HidInfo| {
+                other.xinput.is_none() && is_same_model(other) && drivers::find(other).is_some()
+            };
+            if info.xinput.is_some() && found.iter().any(is_better) {
+                log::debug!("left {info:?} to its own driver");
+                continue;
+            }
             if !self.devices.iter().any(|device| device.path == info.path) {
-                self.add_device(info, now);
+                self.add_device(info.clone(), now);
             }
         }
     }

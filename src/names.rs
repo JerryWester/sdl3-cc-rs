@@ -1,26 +1,8 @@
 //! Names of controllers.
 //!
-//! [`KNOWN_NAMES`] is from SDL's `controller_list.h`, Copyright (C) Valve
-//! Corporation. [`device_name`] is SDL's `SDL_CreateDeviceName`. Both are
-//! altered versions, see the LICENSE file.
+//! [`device_name`] is SDL's `SDL_CreateDeviceName`.
 
-use crate::ids::*;
-
-/// Names that are better than what the controllers call themselves.
-const KNOWN_NAMES: &[(u16, u16, &str)] = &[
-    (VENDOR_8BITDO, SF30_PRO, "8Bitdo SF30 Controller"),
-    (VENDOR_8BITDO, SF30_PRO_BT, "8Bitdo SF30 Controller"),
-    (VENDOR_8BITDO, SN30_PRO, "8Bitdo SN30 Controller"),
-    (VENDOR_8BITDO, SN30_PRO_BT, "8Bitdo SN30 Controller"),
-    (VENDOR_8BITDO, PRO_2, "8Bitdo Pro 2 Controller"),
-    (VENDOR_8BITDO, PRO_2_BT, "8Bitdo Pro 2 Controller"),
-    (VENDOR_8BITDO, PRO_3, "8Bitdo Pro 3 Controller"),
-    (
-        VENDOR_8BITDO,
-        ULTIMATE_2_WIRELESS,
-        "8Bitdo Ultimate 2 Wireless Controller",
-    ),
-];
+use crate::models;
 
 /// Starts of names, and what to put there instead.
 const REPLACEMENTS: &[(&str, &str)] = &[
@@ -50,11 +32,8 @@ pub(crate) fn device_name(
     manufacturer: &str,
     product: &str,
 ) -> String {
-    let known = KNOWN_NAMES
-        .iter()
-        .find(|&&(v, p, _)| (v, p) == (vendor_id, product_id));
-    if let Some((.., name)) = known {
-        return (*name).to_owned();
+    if let Some((_, Some(name))) = models::find(vendor_id, product_id) {
+        return name.to_owned();
     }
 
     let (manufacturer, product) = (manufacturer.trim(), product.trim());
@@ -106,6 +85,7 @@ fn without_repeated_start(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::*;
 
     #[test]
     fn names_are_cleaned_up() {

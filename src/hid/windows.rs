@@ -13,9 +13,9 @@
 use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::*;
@@ -26,6 +26,7 @@ use windows_sys::Win32::System::IO::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::core::GUID;
 
+use super::xinput::{self, XInput, XInputDevice};
 use super::{Bus, HidBackend, HidDevice, HidInfo, is_controller_usage};
 
 /// `IOCTL_HID_GET_FEATURE` of hidclass.h, which windows-sys lacks.
@@ -402,11 +403,51 @@ impl HidDevice for WindowsDevice {
     }
 }
 
-/// Counts the HID devices that come and go.
+/// When to look for devices.
+struct Changes {
+    /// How many HID devices have come or gone, plus one.
+    count: AtomicU32,
+    /// The time of the last one, in milliseconds since `start`.
+    last: AtomicU64,
+    start: Instant,
+}
+
+impl Changes {
+    fn new() -> Self {
+        Self {
+            count: AtomicU32::new(1),
+            last: AtomicU64::new(0),
+            start: Instant::now(),
+        }
+    }
+
+    fn add(&self) {
+        let now = self.start.elapsed().as_millis() as u64;
+        self.last.store(now, Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Release);
+    }
+
+    /// A number that changes at once, and again when all parts of Windows know
+    /// the device. XInput can be late. The times are SDL's.
+    fn stage(&self) -> u32 {
+        let count = self.count.load(Ordering::Acquire);
+        let now = self.start.elapsed().as_millis() as u64;
+        let age = now.saturating_sub(self.last.load(Ordering::Relaxed));
+        let stage = match age {
+            _ if count == 1 => 0,
+            0..300 => 0,
+            300..2000 => 1,
+            _ => 2,
+        };
+        count.wrapping_mul(3).wrapping_add(stage)
+    }
+}
+
+/// Tells about HID devices that come and go.
 struct Notification {
     handle: HCMNOTIFICATION,
     /// From `Arc::into_raw`, for the callback.
-    count: *const AtomicU32,
+    changes: *const Changes,
 }
 
 // SAFETY: The handle can be used from any thread, and so can what the pointer
@@ -423,16 +464,16 @@ unsafe extern "system" fn on_device_change(
     if action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL
         || action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL
     {
-        // SAFETY: `Notification` keeps the counter until it has unregistered
+        // SAFETY: `Notification` keeps the target until it has unregistered
         // this callback.
-        let count = unsafe { &*context.cast::<AtomicU32>() };
-        count.fetch_add(1, Ordering::Relaxed);
+        let changes = unsafe { &*context.cast::<Changes>() };
+        changes.add();
     }
     ERROR_SUCCESS
 }
 
 impl Notification {
-    fn new(count: Arc<AtomicU32>) -> io::Result<Self> {
+    fn new(changes: Arc<Changes>) -> io::Result<Self> {
         let filter = CM_NOTIFY_FILTER {
             cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
             Flags: 0,
@@ -446,14 +487,14 @@ impl Notification {
         };
         let mut this = Self {
             handle: Default::default(),
-            count: Arc::into_raw(count),
+            changes: Arc::into_raw(changes),
         };
         // SAFETY: The filter is only read during the call. The context lives
         // until `drop` has unregistered the callback.
         let result = unsafe {
             CM_Register_Notification(
                 &filter,
-                this.count.cast(),
+                this.changes.cast(),
                 Some(on_device_change),
                 &mut this.handle,
             )
@@ -474,21 +515,23 @@ impl Drop for Notification {
         }
         // SAFETY: The pointer comes from `Arc::into_raw`, and no callback uses
         // it anymore.
-        drop(unsafe { Arc::from_raw(self.count) });
+        drop(unsafe { Arc::from_raw(self.changes) });
     }
 }
 
 pub(super) struct WindowsHid {
-    count: Arc<AtomicU32>,
+    changes: Arc<Changes>,
+    xinput: Option<Arc<XInput>>,
     _notification: Notification,
 }
 
 impl WindowsHid {
     pub fn new() -> io::Result<Self> {
-        let count = Arc::new(AtomicU32::new(1));
+        let changes = Arc::new(Changes::new());
         Ok(Self {
-            _notification: Notification::new(count.clone())?,
-            count,
+            _notification: Notification::new(changes.clone())?,
+            changes,
+            xinput: XInput::load().map(Arc::new),
         })
     }
 }
@@ -496,15 +539,22 @@ impl WindowsHid {
 impl HidBackend for WindowsHid {
     fn enumerate(&self) -> io::Result<Vec<HidInfo>> {
         let list = interface_list()?;
-        Ok(strings(&list).filter_map(describe).collect())
+        let hid = strings(&list).filter_map(describe);
+        let xinput = self.xinput.iter().flat_map(|xinput| xinput.enumerate());
+        Ok(hid.chain(xinput).collect())
     }
 
     fn open(&self, path: &str) -> io::Result<Arc<dyn HidDevice>> {
+        if let Some(xinput) = &self.xinput
+            && let Some(user) = xinput::user_of_path(path)
+        {
+            return Ok(Arc::new(XInputDevice::new(xinput.clone(), user)));
+        }
         Ok(Arc::new(WindowsDevice::open(path)?))
     }
 
     fn change_count(&self) -> u32 {
-        self.count.load(Ordering::Relaxed)
+        self.changes.stage()
     }
 }
 
@@ -575,7 +625,7 @@ fn from_wide(s: &[u16]) -> String {
 
 /// Reads the details of a device, or `None` if it is no controller.
 fn describe(path: String) -> Option<HidInfo> {
-    // XInput pads don't give real HID reports here.
+    // XInput pads don't give real HID reports here. `XInput` has them.
     if path.to_ascii_uppercase().contains("&IG_") {
         log::debug!("skipped an XInput pad, {path}");
         return None;
@@ -615,6 +665,7 @@ fn describe(path: String) -> Option<HidInfo> {
         manufacturer: hid_string(&file, bus, HidD_GetManufacturerString),
         product: hid_string(&file, bus, HidD_GetProductString),
         bus,
+        xinput: None,
     };
     match parent {
         Some(node) if bus == Bus::Usb => complete_usb(&mut info, node),

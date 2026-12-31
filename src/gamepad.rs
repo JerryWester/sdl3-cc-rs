@@ -12,7 +12,7 @@ use crate::joystick::{Change, Joystick};
 use crate::mapping::{Binding, Input, Mapping, MappingDb, Output, is_between};
 use crate::rumble::Rumbler;
 use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, GamepadKind, Sensor};
-use crate::{Error, Event, EventKind, Guid, names};
+use crate::{Error, Event, EventKind, Guid, models, names};
 
 /// Some controllers stop when they aren't told again.
 const RUMBLE_RESEND: Duration = Duration::from_millis(2000);
@@ -93,6 +93,9 @@ impl Gamepad {
         let ids = (vendor_id, product_id, info.version);
         let (manufacturer, product) = (&info.manufacturer, &info.product);
         let mut guid = Guid::new(info.bus, ids, manufacturer, product, Guid::DRIVER_HID);
+        if let Some(subtype) = info.xinput {
+            guid = guid.with_xinput(subtype);
+        }
         let mut name = names::device_name(vendor_id, product_id, manufacturer, product);
         if let Some(better) = start.name
             && better != name
@@ -142,7 +145,16 @@ impl Gamepad {
 
     /// The family of the controller.
     pub fn kind(&self) -> GamepadKind {
-        self.mapping.kind.unwrap_or_default()
+        if let Some(kind) = self.mapping.kind {
+            return kind;
+        }
+        let known = models::find(self.info.vendor_id, self.info.product_id);
+        match known.map(|(kind, _)| kind) {
+            Some(kind) if kind != GamepadKind::Standard => kind,
+            // Most likely it is one of these.
+            _ if self.guid.is_xinput() => GamepadKind::XboxOne,
+            _ => GamepadKind::Standard,
+        }
     }
 
     /// The id of the model in SDL's mappings.

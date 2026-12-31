@@ -102,6 +102,11 @@ impl Joystick {
     /// Makes a joystick with the six axes of a gamepad at rest, the triggers
     /// at the end, and one hat.
     pub(crate) fn new_gamepad(buttons: usize) -> Self {
+        Self::with_rest([0, 0, 0, 0, i16::MIN, i16::MIN], buttons)
+    }
+
+    /// Makes a joystick whose axes have these values at rest, with one hat.
+    pub(crate) fn with_rest(axes: [i16; 6], buttons: usize) -> Self {
         let axis = |rest| AxisState {
             value: rest,
             zero: rest,
@@ -110,7 +115,7 @@ impl Joystick {
             ..Default::default()
         };
         Self {
-            axes: [0, 0, 0, 0, i16::MIN, i16::MIN].map(axis).to_vec(),
+            axes: axes.map(axis).to_vec(),
             buttons: vec![false; buttons],
             hats: vec![hat::CENTERED],
             accepts_input: true,
