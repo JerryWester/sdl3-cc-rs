@@ -29,7 +29,7 @@ The changes made for sdl3-cc-rs are under the same terms.
 src/models.rs contains data from SDL's controller_list.h, which is
 Copyright (C) Valve Corporation, under the same terms.
 
-src/mappings/directinput.txt is from SDL's SDL_gamepad_db.h, under SDL's terms.
+The files in src/mappings are from SDL's SDL_gamepad_db.h, under SDL's terms.
 
-src/hid/windows.rs is translated from HIDAPI, which SDL bundles. It is used
-under HIDAPI's BSD-style license, see licenses/HIDAPI-BSD.txt.
+src/hid/windows.rs and src/hid/linux.rs are translated from HIDAPI, which SDL
+bundles. It is used under HIDAPI's BSD-style license, see licenses/HIDAPI-BSD.txt.

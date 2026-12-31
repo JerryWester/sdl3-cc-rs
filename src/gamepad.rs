@@ -73,6 +73,8 @@ pub struct Gamepad {
     epoch: Instant,
     /// What the driver says, which knows better than the ids.
     driver_kind: Option<GamepadKind>,
+    /// The mapping that the driver has made up.
+    driver_mapping: Option<String>,
     /// Counts from 0.
     player: usize,
     /// The last color that was wanted, and when.
@@ -151,6 +153,7 @@ impl Gamepad {
                 let bus = if has_ids { Bus::Usb } else { Bus::Bluetooth };
                 Guid::new(bus, ids, manufacturer, product, 0)
             }
+            Source::Evdev(bus) => Guid::new(info.bus, ids, manufacturer, product, 0).with_bus(bus),
         };
         let mut name = names::device_name(vendor_id, product_id, manufacturer, product);
         if let Some(better) = start.name
@@ -186,8 +189,11 @@ impl Gamepad {
             last_axis_bindings: vec![None; axes],
             last_hats: vec![0; joystick.hats().len()],
             joystick,
-            mapping: shared.mappings.get_for(guid, start.kind),
+            mapping: shared
+                .mappings
+                .get_for(guid, start.kind, start.mapping.as_deref()),
             driver_kind: start.kind,
+            driver_mapping: start.mapping,
             player,
             light: None,
             guide_pressed_at: Duration::ZERO,
@@ -701,7 +707,8 @@ impl Gamepad {
         self.driver.open(&*self.device, player);
         self.joystick = self.driver.joystick();
         self.joystick.accepts_input = accepts_input;
-        self.mapping = mappings.get_for(self.guid, self.driver_kind);
+        self.mapping =
+            mappings.get_for(self.guid, self.driver_kind, self.driver_mapping.as_deref());
         self.last_axis_bindings.fill(None);
         self.last_hats.fill(0);
         self.is_guide_release_late = false;
@@ -727,7 +734,7 @@ impl Gamepad {
         now: Duration,
         events: &mut Events,
     ) -> bool {
-        let mapping = mappings.get_for(self.guid, self.driver_kind);
+        let mapping = mappings.get_for(self.guid, self.driver_kind, self.driver_mapping.as_deref());
         if mapping == self.mapping {
             return false;
         }

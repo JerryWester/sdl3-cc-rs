@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::drivers::evdev::code::*;
+use crate::drivers::evdev::*;
 use crate::hid::Source;
 use crate::hid::fake::{FakeDevice, FakeSystem};
 use crate::ids::*;
@@ -756,4 +758,345 @@ fn a_touchpad_and_a_light() {
     }
     let result = gamepad.send_effect(&[1, 2, 3]);
     assert!(matches!(result, Err(Error::Unsupported)));
+}
+
+/// A controller that Linux reads, with these buttons and axes.
+fn evdev_device(keys: &[u16], axes: &[(u16, AxisInfo)]) -> Arc<FakeDevice> {
+    let device = Arc::new(FakeDevice::default());
+    let mut bits = vec![0; 1 + KEYS_LENGTH];
+    bits[0] = FEATURE_KEYS;
+    for key in keys {
+        bits[1 + usize::from(key / 8)] |= 1 << (key % 8);
+    }
+    device.set_feature_with_id(&bits);
+    device.set_feature_with_id(&evdev_axes(FEATURE_AXES, axes));
+    device
+}
+
+fn evdev_axes(feature: u8, axes: &[(u16, AxisInfo)]) -> Vec<u8> {
+    let mut data = vec![0; 1 + AXES_LENGTH];
+    data[0] = feature;
+    for &(code, axis) in axes {
+        data[1 + usize::from(code) * AXIS_LENGTH..][..AXIS_LENGTH]
+            .copy_from_slice(&axis.to_bytes());
+    }
+    data
+}
+
+fn range(min: i32, max: i32) -> AxisInfo {
+    AxisInfo {
+        min,
+        max,
+        flat: 128,
+        ..Default::default()
+    }
+}
+
+fn evdev_event(stream: u8, kind: u16, code: u16, value: i32) -> Vec<u8> {
+    let mut report = vec![stream];
+    report.extend(kind.to_le_bytes());
+    report.extend(code.to_le_bytes());
+    report.extend(value.to_le_bytes());
+    report
+}
+
+fn evdev_info(ids: (u16, u16), version: u16) -> HidInfo {
+    HidInfo {
+        path: "/dev/input/event1".to_owned(),
+        vendor_id: ids.0,
+        product_id: ids.1,
+        version,
+        product: "Some pad".to_owned(),
+        bus: Bus::Usb,
+        source: Source::Evdev(3),
+        ..Default::default()
+    }
+}
+
+const XPAD_KEYS: [u16; 11] = [
+    BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_MODE,
+    BTN_THUMBL, BTN_THUMBR,
+];
+
+fn xpad_axes() -> Vec<(u16, AxisInfo)> {
+    let stick = range(-32768, 32767);
+    let trigger = AxisInfo {
+        flat: 0,
+        ..range(0, 255)
+    };
+    vec![
+        (ABS_X, stick),
+        (ABS_Y, stick),
+        (ABS_Z, trigger),
+        (ABS_RX, stick),
+        (ABS_RY, stick),
+        (ABS_RZ, trigger),
+        (ABS_HAT0X, range(-1, 1)),
+        (ABS_HAT0Y, range(-1, 1)),
+    ]
+}
+
+fn pressed(gamepads: &Gamepads) -> Vec<Button> {
+    let gamepad = gamepads.iter().next().unwrap();
+    let buttons = Button::ALL.iter().copied();
+    buttons.filter(|&one| gamepad.is_pressed(one)).collect()
+}
+
+#[test]
+fn linux_reads_xbox_controllers() {
+    let device = evdev_device(&XPAD_KEYS, &xpad_axes());
+    let mut effects = [0; 1 + EFFECTS_LENGTH];
+    effects[0] = FEATURE_EFFECTS;
+    effects[1 + usize::from(FF_RUMBLE / 8)] = 1 << (FF_RUMBLE % 8);
+    device.set_feature_with_id(&effects);
+    // Start is held already.
+    let mut down = vec![0; 1 + KEYS_LENGTH];
+    down[0] = FEATURE_PRESSED;
+    down[1 + usize::from(BTN_START / 8)] = 1 << (BTN_START % 8);
+    device.set_feature_with_id(&down);
+    let system = Arc::new(FakeSystem::default());
+    system.plug(evdev_info((0x045e, 0x028e), 0x0114), &device);
+    let mut gamepads = Gamepads::with_backend(Box::new(system));
+
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "Xbox 360 Controller");
+    assert_eq!(gamepad.kind(), GamepadKind::Xbox360);
+    let guid = gamepad.guid().to_string();
+    assert!(guid.starts_with("0300"), "{guid}");
+    assert!(guid.ends_with("5e0400008e02000014010000"), "{guid}");
+    assert!(gamepad.has_button(Button::Guide));
+    assert!(!gamepad.has_sensor(Sensor::Gyroscope));
+    gamepads.update_at(ms(1));
+    assert_eq!(pressed(&gamepads), [Button::Start]);
+
+    for (kind, code, value) in [
+        (EV_KEY, BTN_START, 0),
+        (EV_KEY, BTN_NORTH, 1),
+        (EV_ABS, ABS_HAT0Y, -1),
+        (EV_ABS, ABS_X, 32767),
+        (EV_ABS, ABS_RZ, 255),
+        (EV_SYN, SYN_REPORT, 0),
+    ] {
+        device.push(&evdev_event(STREAM_MAIN, kind, code, value));
+    }
+    gamepads.update_at(ms(2));
+    // Linux calls it north, but it is X.
+    assert_eq!(pressed(&gamepads), [Button::West, Button::DpadUp]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.axis(Axis::LeftX), 32767);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 0);
+
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    gamepad.rumble(0x1234, 0xffff, ms(100)).unwrap();
+    while device.written.lock().unwrap().is_empty() {
+        std::thread::yield_now();
+    }
+    drop(gamepads);
+    let written = device.written.lock().unwrap();
+    assert_eq!(written[0], [0, 0x34, 0x12, 0xff, 0xff]);
+    assert_eq!(*written.last().unwrap(), [0; 5]);
+}
+
+#[test]
+fn lost_events_make_linux_ask_again() {
+    let device = evdev_device(&XPAD_KEYS, &xpad_axes());
+    let system = Arc::new(FakeSystem::default());
+    system.plug(evdev_info((0x045e, 0x028e), 0x0114), &device);
+    let mut gamepads = Gamepads::with_backend(Box::new(system));
+    gamepads.update_at(ms(1));
+    let mut down = vec![0; 1 + KEYS_LENGTH];
+    down[0] = FEATURE_PRESSED;
+    down[1 + usize::from(BTN_EAST / 8)] = 1 << (BTN_EAST % 8);
+    device.set_feature_with_id(&down);
+    device.push(&evdev_event(STREAM_MAIN, EV_SYN, SYN_DROPPED, 0));
+    device.push(&evdev_event(STREAM_MAIN, EV_KEY, BTN_SOUTH, 1));
+    gamepads.update_at(ms(2));
+    assert_eq!(pressed(&gamepads), []);
+    device.push(&evdev_event(STREAM_MAIN, EV_SYN, SYN_REPORT, 0));
+    gamepads.update_at(ms(3));
+    assert_eq!(pressed(&gamepads), [Button::East]);
+}
+
+/// The mapping's fields that a made-up controller gets.
+fn linux_mapping(vendor_id: u16, device: &Arc<FakeDevice>) -> String {
+    let system = Arc::new(FakeSystem::default());
+    system.plug(evdev_info((vendor_id, 0xfffe), 1), device);
+    let gamepads = Gamepads::with_backend(Box::new(system));
+    let mapping = gamepads.iter().next().unwrap().mapping().to_string();
+    mapping.splitn(3, ',').nth(2).unwrap().to_owned()
+}
+
+#[test]
+fn linux_tells_what_unknown_controllers_have() {
+    let usual = linux_mapping(0x1234, &evdev_device(&XPAD_KEYS, &xpad_axes()));
+    for field in [
+        "a:b0",
+        "b:b1",
+        "x:b2",
+        "y:b3",
+        "leftshoulder:b4",
+        "back:b6",
+        "guide:b8",
+        "dpup:h0.1",
+        "dpleft:h0.8",
+        "leftx:a0",
+        "lefttrigger:a2",
+        "rightx:a3",
+        "righttrigger:a5",
+    ] {
+        assert!(usual.split(',').any(|one| one == field), "{field}: {usual}");
+    }
+    assert!(!usual.contains("paddle1"));
+
+    // Sony's have the names of the places, and these have a pad of buttons.
+    let mut keys = XPAD_KEYS.to_vec();
+    keys.extend([BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT]);
+    keys.extend([BTN_GRIPL, BTN_GRIPR, KEY_RECORD]);
+    let axes = [(ABS_X, range(0, 255)), (ABS_Y, range(0, 255))];
+    let sony = linux_mapping(VENDOR_SONY, &evdev_device(&keys, &axes));
+    for field in [
+        "x:b3",
+        "y:b2",
+        "dpup:b11",
+        "dpright:b14",
+        "paddle1:b16",
+        "paddle2:b15",
+        "misc1:b17",
+    ] {
+        assert!(sony.split(',').any(|one| one == field), "{field}: {sony}");
+    }
+    assert!(!sony.contains("rightx"));
+
+    // Analog shoulders, triggers and pad, as the kernel has it.
+    let analog = AxisInfo {
+        resolution: 1,
+        ..range(0, 255)
+    };
+    let axes: Vec<_> = (ABS_HAT0X..=ABS_HAT2Y).map(|code| (code, analog)).collect();
+    let analog = linux_mapping(0x1234, &evdev_device(&[BTN_SOUTH], &axes));
+    for field in [
+        "dpup:-a1",
+        "dpright:+a0",
+        "leftshoulder:a3",
+        "rightshoulder:a2",
+        "lefttrigger:a5",
+        "righttrigger:a4",
+    ] {
+        assert!(
+            analog.split(',').any(|one| one == field),
+            "{field}: {analog}"
+        );
+    }
+
+    // The older numbers of xpad.
+    let mut keys = XPAD_KEYS.to_vec();
+    keys.extend((0..8).map(|number| BTN_TRIGGER_HAPPY + number));
+    let axes = &xpad_axes()[..6];
+    let device = evdev_device(&keys, axes);
+    device.set_feature_with_id(b"\x06xpad");
+    let elite = linux_mapping(VENDOR_MICROSOFT, &device);
+    for field in [
+        "dpleft:b11",
+        "dpup:b13",
+        "paddle1:b15",
+        "paddle2:b17",
+        "paddle3:b16",
+    ] {
+        assert!(elite.split(',').any(|one| one == field), "{field}: {elite}");
+    }
+
+    // A joystick is no gamepad.
+    let device = evdev_device(&[BTN_JOYSTICK, BTN_JOYSTICK + 1], &xpad_axes());
+    let system = Arc::new(FakeSystem::default());
+    system.plug(evdev_info((0x1234, 0xfffe), 1), &device);
+    let gamepads = Gamepads::with_backend(Box::new(system));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(!gamepad.has_mapping());
+    assert_eq!(gamepad.joystick().buttons().len(), 2);
+    assert_eq!(gamepad.joystick().axes().len(), 6);
+}
+
+#[test]
+fn linux_has_motion_sensors_as_another_device() {
+    let device = evdev_device(&XPAD_KEYS, &xpad_axes());
+    let axis = |resolution| AxisInfo {
+        resolution,
+        ..range(-32768, 32767)
+    };
+    let axes: Vec<_> = (ABS_X..=ABS_RZ)
+        .map(|code| (code, axis(if code < ABS_RX { 8192 } else { 1024 })))
+        .collect();
+    device.set_feature_with_id(&evdev_axes(FEATURE_SENSOR_AXES, &axes));
+    let system = Arc::new(FakeSystem::default());
+    system.plug(evdev_info((0x1234, 0xfffe), 1), &device);
+    let mut gamepads = Gamepads::with_backend(Box::new(system));
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    for sensor in [Sensor::Gyroscope, Sensor::Accelerometer] {
+        gamepad.set_sensor_enabled(sensor, true).unwrap();
+    }
+    assert_eq!(
+        *device.features_sent.lock().unwrap(),
+        [[FEATURE_SENSORS_ON, 1]]
+    );
+    gamepads.update_at(ms(1));
+    events(&mut gamepads);
+    for (kind, code, value) in [
+        (EV_ABS, ABS_Y, -8192),
+        (EV_ABS, ABS_RZ, 180 * 1024),
+        (EV_MSC, MSC_TIMESTAMP, 4000),
+        (EV_SYN, SYN_REPORT, 0),
+    ] {
+        device.push(&evdev_event(STREAM_SENSORS, kind, code, value));
+    }
+    gamepads.update_at(ms(2));
+    let pi = std::f32::consts::PI;
+    let expected = [
+        (Sensor::Gyroscope, [0.0, 0.0, pi]),
+        (Sensor::Accelerometer, [0.0, -9.80665, 0.0]),
+    ];
+    let events = events(&mut gamepads);
+    assert_eq!(events.len(), 2, "{events:?}");
+    for (event, (expected_sensor, expected)) in events.iter().zip(expected) {
+        let EventKind::Sensor {
+            sensor,
+            data,
+            sensor_time,
+        } = event
+        else {
+            panic!("{event:?}");
+        };
+        assert_eq!((*sensor, *sensor_time), (expected_sensor, ms(4)));
+        let is_close = data
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() < 0.001);
+        assert!(is_close, "{data:?}");
+    }
+}
+
+#[test]
+fn linux_helps_out_while_a_device_is_not_allowed() {
+    let system = Arc::new(FakeSystem::default());
+    let evdev = evdev_info((VENDOR_8BITDO, ULTIMATE_2_WIRELESS), 1);
+    system.plug(evdev, &evdev_device(&XPAD_KEYS, &xpad_axes()));
+    system.plug(info("one"), &device());
+    system.forbidden.lock().unwrap().push("one".to_owned());
+    let mut gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    let paths = |gamepads: &Gamepads| -> Vec<_> {
+        gamepads.iter().map(|one| one.path().to_owned()).collect()
+    };
+    assert_eq!(paths(&gamepads), ["/dev/input/event1"]);
+    events(&mut gamepads);
+
+    system.forbidden.lock().unwrap().clear();
+    system.count.fetch_add(1, Ordering::Relaxed);
+    gamepads.update_at(ms(1));
+    assert_eq!(paths(&gamepads), ["one"]);
+    let events = events(&mut gamepads);
+    assert!(events.contains(&EventKind::Added) && events.contains(&EventKind::Removed));
+    // It stays so.
+    system.count.fetch_add(1, Ordering::Relaxed);
+    gamepads.update_at(ms(2));
+    assert_eq!(paths(&gamepads), ["one"]);
 }

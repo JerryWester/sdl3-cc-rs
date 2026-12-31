@@ -44,6 +44,7 @@ pub const SAITEK_CYBORG_V3: (u16, u16) = (0x06a3, 0xf622);
 /// Not one of Nintendo's, the company is called so too.
 pub const SWITCH_RETRO_CONTROLLER: (u16, u16) = (0x2563, 0x0575);
 
+pub const VENDOR_MICROSOFT: u16 = 0x045e;
 pub const VENDOR_SONY: u16 = 0x054c;
 pub const VENDOR_NACON_ALT: u16 = 0x3285;
 pub const VENDOR_PDP: u16 = 0x0e6f;

@@ -11,6 +11,7 @@ use crate::models;
 use crate::types::{Battery, GamepadKind};
 
 mod eightbitdo;
+pub(crate) mod evdev;
 mod flydigi;
 mod gamecube;
 pub(crate) mod generic;
@@ -154,6 +155,8 @@ pub(crate) struct Start {
     pub guid_type: u8,
     /// Takes the place of the version in the id.
     pub guid_version: Option<u16>,
+    /// The fields of a mapping, for a controller that SDL has none for.
+    pub mapping: Option<String>,
 }
 
 type IsSupportedFn = fn(&HidInfo) -> bool;
@@ -189,6 +192,7 @@ pub(crate) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         Source::Hid => {}
         Source::XInput(_) => return xinput::start(info, device),
         Source::DirectInput => return generic::start(info, device),
+        Source::Evdev(_) => return evdev::start(info, device),
     }
     let mut drivers = DRIVERS
         .iter()

@@ -8,6 +8,10 @@ use crate::ids::{FLYDIGI_CONTROLLERS, VENDOR_VALVE};
 
 #[cfg(windows)]
 mod directinput;
+#[cfg(target_os = "linux")]
+mod evdev;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -28,7 +32,7 @@ pub enum Bus {
 
 /// What reads a device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)] // Each system has its own.
 pub(crate) enum Source {
     /// This crate, which gets the device's own reports.
     #[default]
@@ -38,6 +42,9 @@ pub(crate) enum Source {
     XInput(u8),
     /// DirectInput. The reports are those of `drivers::generic`.
     DirectInput,
+    /// Linux's evdev. This has the kind of connection, one of `BUS_*`. The
+    /// reports are those of `drivers::evdev`.
+    Evdev(u16),
 }
 
 /// What enumeration tells about a HID device.
@@ -95,7 +102,11 @@ pub(crate) fn system_backend() -> crate::Result<Box<dyn HidBackend>> {
     {
         Ok(Box::new(windows::WindowsHid::new()?))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Box::new(linux::LinuxHid::new()))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err(crate::Error::UnsupportedPlatform)
     }
@@ -103,7 +114,7 @@ pub(crate) fn system_backend() -> crate::Result<Box<dyn HidBackend>> {
 
 /// Whether SDL would look at a device with this usage at all
 /// (`SDL_HIDAPI_ShouldIgnoreDevice`). A usage page of 0 is an unknown one.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) fn is_controller_usage(id: (u16, u16), usage_page: u16, usage: u16) -> bool {
     const GENERIC_DESKTOP: u16 = 0x01;
     const MOUSE: u16 = 0x02;
@@ -150,7 +161,7 @@ mod tests {
 /// Devices for tests, which only say what the tests tell them to.
 #[cfg(test)]
 pub(crate) mod fake {
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -163,6 +174,8 @@ pub(crate) mod fake {
     pub struct FakeDevice {
         reports: Mutex<VecDeque<Vec<u8>>>,
         feature: Mutex<Vec<u8>>,
+        /// Those that depend on the id.
+        features: Mutex<BTreeMap<u8, Vec<u8>>>,
         pub written: Mutex<Vec<Vec<u8>>>,
         pub features_sent: Mutex<Vec<Vec<u8>>>,
         pub is_gone: AtomicBool,
@@ -180,6 +193,12 @@ pub(crate) mod fake {
 
         pub fn set_feature(&self, report: &[u8]) {
             *self.feature.lock().unwrap() = report.to_vec();
+        }
+
+        /// Sets the feature report with the id that is its first byte.
+        pub fn set_feature_with_id(&self, report: &[u8]) {
+            let mut features = self.features.lock().unwrap();
+            features.insert(report[0], report.to_vec());
         }
     }
 
@@ -204,8 +223,10 @@ pub(crate) mod fake {
         }
 
         fn feature_report(&self, data: &mut [u8]) -> io::Result<usize> {
+            let features = self.features.lock().unwrap();
             let feature = self.feature.lock().unwrap();
-            data[..feature.len()].copy_from_slice(&feature);
+            let feature = features.get(&data[0]).unwrap_or(&feature);
+            data[..feature.len()].copy_from_slice(feature);
             Ok(feature.len())
         }
 
@@ -220,6 +241,8 @@ pub(crate) mod fake {
         pub devices: Mutex<Vec<(HidInfo, Arc<FakeDevice>)>>,
         pub count: AtomicU32,
         pub opened: AtomicU32,
+        /// Paths that can't be opened.
+        pub forbidden: Mutex<Vec<String>>,
     }
 
     impl FakeSystem {
@@ -243,6 +266,15 @@ pub(crate) mod fake {
 
         fn open(&self, path: &str) -> io::Result<Arc<dyn HidDevice>> {
             self.opened.fetch_add(1, Ordering::Relaxed);
+            if self
+                .forbidden
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|other| other == path)
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             let devices = self.devices.lock().unwrap();
             let device = devices.iter().find(|(info, _)| info.path == path);
             let (_, device) = device.ok_or(io::ErrorKind::NotFound)?;

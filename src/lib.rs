@@ -2,11 +2,11 @@
 //! toolchain.
 //!
 //! This is a port of parts of SDL 3.4.22, not the original. It talks to many
-//! controllers directly over HID, so it knows parts of them that Windows
-//! doesn't, such as the buttons on the back. Xbox controllers, and all others
-//! that behave like one, are read with XInput, and all others with DirectInput.
-//! So far this is only for Windows. On other systems [`Gamepads::new`] returns
-//! [`Error::UnsupportedPlatform`].
+//! controllers directly over HID, so it knows parts of them that the system
+//! doesn't, such as the buttons on the back. The system reads the others: on
+//! Windows with XInput those that behave like an Xbox controller and with
+//! DirectInput the rest, and on Linux with evdev all of them. On other systems
+//! [`Gamepads::new`] returns [`Error::UnsupportedPlatform`].
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -240,7 +240,7 @@ impl Gamepads {
     ///
     /// # Errors
     ///
-    /// [`Error::UnsupportedPlatform`] anywhere but on Windows, or
+    /// [`Error::UnsupportedPlatform`] anywhere but on Windows and Linux, or
     /// [`Error::Io`] if Windows doesn't tell about devices.
     pub fn new() -> Result<Self> {
         Ok(Self::with_backend(hid::system_backend()?))
@@ -528,14 +528,15 @@ impl Gamepads {
         });
         halves.retain(|half| is_found(half.path()));
         self.add_halves(halves);
-        // What Windows reads has to wait for what the drivers here can't.
+        // What the system reads has to wait for what the drivers here can't.
         found.sort_by_key(|info| info.source != Source::Hid);
         for info in &found {
             if ignore::is_ignored(info) {
                 log::debug!("ignored {info:?}");
                 continue;
             }
-            // As in SDL, a driver of ours knows more than Windows does.
+            // As in SDL, a driver of ours knows more than the system does. But
+            // it may not be allowed to open the device.
             let is_same_model = |other: &HidInfo| {
                 (other.vendor_id, other.product_id) == (info.vendor_id, info.product_id)
             };
@@ -545,11 +546,19 @@ impl Gamepads {
                     && drivers::is_supported(other)
                     && !self.devices.iter().any(|device| {
                         device.paths.contains(&other.path)
-                            && matches!(device.state, State::Unsupported)
+                            && matches!(device.state, State::Unsupported | State::Failed)
                     })
             };
             if info.source != Source::Hid && found.iter().any(is_better) {
                 log::debug!("left {info:?} to its own driver");
+                // Which may have become able to read it only now.
+                self.devices.retain_mut(|device| {
+                    let is_same = device.paths.contains(&info.path);
+                    if is_same && let State::Open(gamepad) = &mut device.state {
+                        remove(gamepad, now, &mut self.events);
+                    }
+                    !is_same
+                });
                 continue;
             }
             let mut devices = self.devices.iter();

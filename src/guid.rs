@@ -115,6 +115,12 @@ impl Guid {
         self.with_version(0)
     }
 
+    /// Uses the number that the system has for the kind of connection.
+    pub(crate) fn with_bus(mut self, bus: u16) -> Self {
+        self.set(0, bus);
+        self
+    }
+
     /// Adds what kind of device the driver says that this is.
     pub(crate) fn with_type(mut self, kind: u8) -> Self {
         self.0[15] = kind;

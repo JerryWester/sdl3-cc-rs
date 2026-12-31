@@ -334,6 +334,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         ids: None,
         guid_type: data[5],
         guid_version: Some(styles.to_version()),
+        mapping: None,
     })
 }
 

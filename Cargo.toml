@@ -12,6 +12,9 @@ categories = ["game-development", "hardware-support"]
 [dependencies]
 log = "0.4"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
