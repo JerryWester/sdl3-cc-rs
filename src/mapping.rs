@@ -4,7 +4,9 @@
 //! field says which gamepad part a joystick part is: `b` for a button, `a` for
 //! an axis and `h` for a hat's direction.
 
+use crate::drivers::sinput;
 use crate::ids::*;
+use crate::models;
 use crate::types::{Axis, Button, FaceStyle, GamepadKind};
 use crate::{Error, Guid, joystick::hat};
 
@@ -132,6 +134,11 @@ const XINPUT: &str = "a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpu
     guide:b10,leftshoulder:b4,leftstick:b8,lefttrigger:a2,leftx:a0,lefty:a1,\
     rightshoulder:b5,rightstick:b9,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,";
 
+/// The parts of a GameCube controller at an adapter.
+const GAMECUBE: &str = "a:b0,b:b2,dpdown:b6,dpleft:b4,dpright:b5,dpup:b7,lefttrigger:a4,\
+    leftx:a0,lefty:a1~,rightshoulder:b9,righttrigger:a5,rightx:a2,righty:a3~,start:b8,x:b1,y:b3,\
+    misc3:b11,misc4:b10,hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,";
+
 /// How one controller's parts are named.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mapping {
@@ -183,8 +190,22 @@ impl Mapping {
 
     /// The mapping for controllers whose drivers read HID reports, which all
     /// have the same order of parts. `SDL_CreateMappingForHIDAPIGamepad`.
-    fn for_hid(guid: Guid) -> Self {
+    fn for_hid(guid: Guid, kind: Option<GamepadKind>) -> Self {
         let id = (guid.vendor_id(), guid.product_id());
+        if id.0 == VENDOR_NINTENDO
+            && let Some(fields) = nintendo_fields(guid.driver_type())
+        {
+            return Self::new("*", fields, guid);
+        }
+        if GAMECUBE_ADAPTERS.contains(&id) {
+            return Self::new("*", GAMECUBE, guid);
+        }
+        if SINPUT_CONTROLLERS.contains(&id) {
+            let fields = sinput::mapping_fields(guid.version(), guid.driver_type());
+            return Self::new("*", &fields, guid);
+        }
+        let known = models::find(id.0, id.1).map(|(kind, _)| kind);
+        let kind = kind.or(known).unwrap_or(GamepadKind::Standard);
         let is_nintendo_style = matches!(
             id,
             (
@@ -201,10 +222,12 @@ impl Mapping {
         );
         let faces = if is_nintendo_style {
             "a:b1,b:b0,x:b3,y:b2,hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,"
+        } else if kind == GamepadKind::GameCube {
+            "a:b0,b:b2,x:b1,y:b3,hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,"
         } else {
             "a:b0,b:b1,x:b2,y:b3,"
         };
-        let paddles = match id {
+        let others = match id {
             (VENDOR_8BITDO, PRO_2 | PRO_2_BT) => "paddle1:b14,paddle2:b13,",
             (VENDOR_8BITDO, PRO_3 | ULTIMATE_2_BT | ULTIMATE_2_WIRELESS) => {
                 "paddle1:b12,paddle2:b11,paddle3:b14,paddle4:b13,"
@@ -213,16 +236,113 @@ impl Mapping {
                 VENDOR_8BITDO,
                 ULTIMATE_2C_WIRED | ULTIMATE_2C_WIRELESS | ULTIMATE_2C_WIRELESS_2_4G,
             ) => "paddle1:b12,paddle2:b11,",
+            (
+                VENDOR_VALVE,
+                STEAM_CONTROLLER_2
+                | STEAM_CONTROLLER_2_BT
+                | STEAM_PROTEUS_DONGLE
+                | STEAM_NEREID_DONGLE,
+            ) => {
+                "misc1:b11,paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,touchpad:b17,\
+                 misc2:b16,misc3:b19,misc4:b18,misc5:b21,misc6:b20,"
+            }
+            (VENDOR_VALVE, product_id) if STEAM_CONTROLLERS.contains(&product_id) => {
+                "paddle1:b11,paddle2:b12,"
+            }
+            (VENDOR_VALVE, STEAM_DECK) => {
+                "misc1:b11,paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,touchpad:b17,\
+                 misc2:b16,misc3:b19,misc4:b18,"
+            }
+            (VENDOR_HORI, HORI_STEAM | HORI_STEAM_BLUETOOTH) => {
+                "paddle1:b13,paddle2:b12,paddle3:b15,paddle4:b14,misc1:b11,misc3:b16,misc4:b17,"
+            }
+            (VENDOR_AMAZON | VENDOR_AMAZON_BLUETOOTH, LUNA_CONTROLLER) => "misc1:b11,",
+            (VENDOR_GOOGLE, STADIA_CONTROLLER) => "misc1:b11,misc2:b12,",
+            (VENDOR_NVIDIA, SHIELD_CONTROLLER_V103) => {
+                "misc1:b11,touchpad:b12,misc2:b13,misc3:b14,"
+            }
+            (VENDOR_NVIDIA, SHIELD_CONTROLLER_V104) => "misc1:b11,",
+            _ if FLYDIGI_CONTROLLERS.contains(&id) => flydigi_fields(guid.driver_type()),
+            (VENDOR_SONY, DS5_EDGE) => {
+                "touchpad:b11,misc1:b12,paddle1:b16,paddle2:b15,paddle3:b14,paddle4:b13,"
+            }
+            _ if kind == GamepadKind::JoyConPair => {
+                "misc1:b11,paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,"
+            }
+            _ if kind == GamepadKind::SwitchPro || SWITCH_GAMECUBE_STYLE.contains(&id) => {
+                "misc1:b11,"
+            }
+            _ if kind == GamepadKind::Ps4 => "touchpad:b11,",
+            _ if kind == GamepadKind::Ps5 => "touchpad:b11,misc1:b12,",
             _ => "",
         };
         let fields = format!(
             "{faces}back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,\
              leftshoulder:b9,leftstick:b7,lefttrigger:a4,leftx:a0,lefty:a1,\
              rightshoulder:b10,rightstick:b8,righttrigger:a5,rightx:a2,righty:a3,start:b6,\
-             {paddles}"
+             {others}"
         );
         Self::new("*", &fields, guid)
     }
+}
+
+/// The buttons of Flydigi's controllers that others don't have. `model` is
+/// `flydigi::Model`.
+fn flydigi_fields(model: u8) -> &'static str {
+    match model {
+        // Vader 5 Pro.
+        21.. => {
+            "paddle1:b11,paddle2:b12,paddle3:b13,paddle4:b14,misc2:b15,misc3:b16,misc4:b17,\
+             misc5:b18,misc6:b19,"
+        }
+        // The other Vaders, Apex 5 and 6.
+        16.. | 4 | 5 => "paddle1:b11,paddle2:b12,paddle3:b13,paddle4:b14,misc2:b15,misc3:b16,",
+        _ => "paddle1:b11,paddle2:b12,paddle3:b13,paddle4:b14,",
+    }
+}
+
+/// The mapping for a controller of Nintendo's that doesn't have all the usual
+/// parts. `model` is what the controller says that it is.
+fn nintendo_fields(model: u8) -> Option<&'static str> {
+    Some(match model {
+        // Joy-Cons, held sideways.
+        1 => {
+            "a:b0,b:b1,guide:b5,leftshoulder:b9,leftstick:b7,leftx:a0,lefty:a1,rightshoulder:b10,\
+             start:b6,x:b2,y:b3,paddle2:b13,paddle4:b15,"
+        }
+        2 => {
+            "a:b0,b:b1,guide:b5,leftshoulder:b9,leftstick:b7,leftx:a0,lefty:a1,rightshoulder:b10,\
+             start:b6,x:b2,y:b3,paddle1:b12,paddle3:b14,"
+        }
+        // The second Famicom controller has no start and select.
+        8 => {
+            "a:b0,b:b1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b9,\
+             rightshoulder:b10,"
+        }
+        // The first one, and those of the NES.
+        7 | 9 | 10 => {
+            "a:b0,b:b1,back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b9,\
+             rightshoulder:b10,start:b6,"
+        }
+        // SNES.
+        11 => {
+            "a:b0,b:b1,back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,leftshoulder:b9,\
+             lefttrigger:a4,rightshoulder:b10,righttrigger:a5,start:b6,x:b2,y:b3,\
+             hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,"
+        }
+        // N64.
+        12 => {
+            "a:b0,b:b1,back:b3,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,\
+             leftshoulder:b9,lefttrigger:a4,leftx:a0,lefty:a1,misc1:b11,misc2:b4,\
+             rightshoulder:b10,righttrigger:b7,start:b6,x:a5,y:b2,"
+        }
+        // Genesis.
+        13 => {
+            "a:b0,b:b1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,leftshoulder:b9,\
+             rightshoulder:b10,righttrigger:a5,start:b6,x:b2,y:b3,misc1:b11,"
+        }
+        _ => return None,
+    })
 }
 
 /// The value of a field such as `platform`.
@@ -324,7 +444,23 @@ pub(crate) struct MappingDb {
     xinput: Option<Entry>,
 }
 
+/// SDL's mappings for the controllers that DirectInput reads.
+const DIRECTINPUT: &str = include_str!("mappings/directinput.txt");
+
 impl MappingDb {
+    /// Has the mappings that SDL has for this system.
+    pub fn with_known() -> Self {
+        let mut this = Self::default();
+        if cfg!(any(windows, test)) {
+            for line in DIRECTINPUT.lines().filter(|line| !line.starts_with('#')) {
+                if let Err(err) = this.add(line) {
+                    log::warn!("a built-in mapping is broken: {err}");
+                }
+            }
+        }
+        this
+    }
+
     /// Adds a mapping, or replaces the one for the same controller. Returns
     /// whether there was a change. `SDL_AddGamepadMapping`.
     pub fn add(&mut self, mapping: &str) -> Result<bool, Error> {
@@ -427,7 +563,13 @@ impl MappingDb {
     }
 
     /// The mapping for a controller, `SDL_PrivateGetGamepadMappingForGUID`.
+    #[cfg(test)]
     pub fn get(&self, guid: Guid) -> Mapping {
+        self.get_for(guid, None)
+    }
+
+    /// The best mapping for a controller. `kind` is what its driver says.
+    pub fn get_for(&self, guid: Guid, kind: Option<GamepadKind>) -> Mapping {
         let entry = [(true, true), (true, false), (false, true), (false, false)]
             .into_iter()
             .find_map(|(match_version, match_crc)| self.find(guid, match_version, match_crc));
@@ -437,7 +579,8 @@ impl MappingDb {
                 Some(entry) => Mapping::new(&entry.name, &entry.fields, guid),
                 None => Mapping::new("*", XINPUT, guid),
             },
-            None => Mapping::for_hid(guid),
+            None if guid.is_hid() => Mapping::for_hid(guid, kind),
+            None => Mapping::new("*", "", guid),
         }
     }
 }
@@ -571,6 +714,20 @@ mod tests {
         assert_eq!(input(&mapping, Button::East), Some(Input::Button(0)));
         assert_eq!(input(&mapping, Button::North), Some(Input::Button(2)));
         assert_eq!(mapping.face_style, Some(FaceStyle::Bayx));
+    }
+
+    #[test]
+    fn known_mappings_are_complete() {
+        let lines = DIRECTINPUT.lines().filter(|line| !line.starts_with('#'));
+        let mut db = MappingDb::default();
+        for line in lines {
+            db.add(line).unwrap();
+        }
+        assert!(db.entries.len() > 280, "{}", db.entries.len());
+        for entry in &db.entries {
+            let mapping = db.get(entry.guid.with_crc(entry.crc.unwrap_or(0)));
+            assert!(!mapping.bindings.is_empty(), "{entry:?}");
+        }
     }
 
     #[test]

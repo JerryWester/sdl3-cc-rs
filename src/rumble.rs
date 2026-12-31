@@ -2,9 +2,9 @@
 //! take a while. From SDL's `SDL_hidapi_rumble.c`.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::hid::HidDevice;
 
@@ -14,11 +14,25 @@ const PAUSE: Duration = Duration::from_millis(10);
 struct Request {
     device: Arc<dyn HidDevice>,
     data: Vec<u8>,
+    rules: Rules,
+}
+
+/// How to send reports to a device.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Rules {
+    /// A report takes the place of a waiting one if as many bytes are the same.
+    pub header: usize,
+    /// The shortest time since the last report to the same device.
+    pub interval: Duration,
+    /// Whether they are feature reports instead of output reports.
+    pub is_feature: bool,
 }
 
 #[derive(Default)]
 struct State {
     requests: VecDeque<Request>,
+    /// When the devices that need a pause can have another report.
+    ready_at: Vec<(Weak<dyn HidDevice>, Instant)>,
     thread: Option<JoinHandle<()>>,
     is_stopping: bool,
 }
@@ -29,6 +43,18 @@ struct Shared {
     changed: Condvar,
 }
 
+impl State {
+    /// How long this has to wait.
+    fn pause(&self, request: &Request, now: Instant) -> Duration {
+        let mut ready_at = self.ready_at.iter();
+        let ready_at = ready_at
+            .find(|(device, _)| std::ptr::addr_eq(device.as_ptr(), Arc::as_ptr(&request.device)));
+        ready_at.map_or(Duration::ZERO, |(_, time)| {
+            time.saturating_duration_since(now)
+        })
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -37,9 +63,24 @@ impl Shared {
     fn run(&self) {
         let mut state = self.lock();
         loop {
-            if let Some(request) = state.requests.pop_front() {
+            let now = Instant::now();
+            state.ready_at.retain(|(_, time)| *time > now);
+            let requests = state.requests.iter();
+            let pauses: Vec<_> = requests.map(|one| state.pause(one, now)).collect();
+            let next = pauses.iter().position(Duration::is_zero);
+            if let Some(request) = next.and_then(|index| state.requests.remove(index)) {
+                let Rules { interval, .. } = request.rules;
+                if !interval.is_zero() {
+                    let device = Arc::downgrade(&request.device);
+                    state.ready_at.push((device, now + interval));
+                }
                 drop(state);
-                if let Err(err) = request.device.write(&request.data) {
+                let result = if request.rules.is_feature {
+                    request.device.send_feature_report(&request.data)
+                } else {
+                    request.device.write(&request.data)
+                };
+                if let Err(err) = result {
                     log::debug!("could not send rumble: {err}");
                 }
                 drop(request);
@@ -49,6 +90,9 @@ impl Shared {
                     thread::sleep(PAUSE);
                     state = self.lock();
                 }
+            } else if let Some(pause) = pauses.into_iter().min() {
+                let result = self.changed.wait_timeout(state, pause);
+                state = result.unwrap_or_else(PoisonError::into_inner).0;
             } else if state.is_stopping {
                 return;
             } else {
@@ -64,7 +108,8 @@ impl Shared {
 pub(crate) struct Rumbler(Arc<Shared>);
 
 impl Rumbler {
-    pub fn send(&self, device: &Arc<dyn HidDevice>, data: Vec<u8>) {
+    /// Writes `data` soon.
+    pub fn send(&self, device: &Arc<dyn HidDevice>, data: Vec<u8>, rules: Rules) {
         let mut state = self.0.lock();
         if state.is_stopping {
             return;
@@ -74,7 +119,7 @@ impl Rumbler {
         let mut waiting = waiting.filter(|request| Arc::ptr_eq(&request.device, device));
         if let Some(request) = waiting.next()
             && request.data.len() == data.len()
-            && request.data.first() == data.first()
+            && request.data.get(..rules.header) == data.get(..rules.header)
         {
             request.data = data;
             return;
@@ -82,6 +127,7 @@ impl Rumbler {
         state.requests.push_back(Request {
             device: device.clone(),
             data,
+            rules,
         });
         if state.thread.is_none() {
             let shared = self.0.clone();
@@ -108,5 +154,39 @@ impl Rumbler {
         if let Some(thread) = thread {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hid::fake::FakeDevice;
+
+    #[test]
+    fn some_devices_need_a_pause() {
+        let slow = Arc::new(FakeDevice::default());
+        let fast = Arc::new(FakeDevice::default());
+        let devices: [Arc<dyn HidDevice>; 2] = [slow.clone(), fast.clone()];
+        let rumbler = Rumbler::default();
+        let interval = Duration::from_millis(200);
+        let rules = |interval| Rules {
+            header: 1,
+            interval,
+            is_feature: false,
+        };
+        let start = Instant::now();
+        rumbler.send(&devices[0], vec![1], rules(interval));
+        rumbler.send(&devices[0], vec![2], rules(interval));
+        rumbler.send(&devices[1], vec![3], rules(Duration::ZERO));
+        while fast.written.lock().unwrap().is_empty() {
+            thread::yield_now();
+        }
+        // The other device doesn't wait for this one.
+        if start.elapsed() < interval {
+            assert_eq!(*slow.written.lock().unwrap(), [[1]]);
+        }
+        rumbler.stop();
+        assert!(start.elapsed() >= interval);
+        assert_eq!(*slow.written.lock().unwrap(), [[1], [2]]);
     }
 }

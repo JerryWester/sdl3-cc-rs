@@ -1,10 +1,10 @@
 //! SDL3's game controller code in native Rust. Building it needs no C or C++
 //! toolchain.
 //!
-//! This is a port of parts of SDL 3.4.22, not the original. It talks to
-//! 8BitDo controllers directly over HID, so it knows buttons that Windows
-//! doesn't, such as those on the back. Xbox controllers, and all others that
-//! behave like one, are read with XInput. Other controllers are still missing.
+//! This is a port of parts of SDL 3.4.22, not the original. It talks to many
+//! controllers directly over HID, so it knows parts of them that Windows
+//! doesn't, such as the buttons on the back. Xbox controllers, and all others
+//! that behave like one, are read with XInput, and all others with DirectInput.
 //! So far this is only for Windows. On other systems [`Gamepads::new`] returns
 //! [`Error::UnsupportedPlatform`].
 //!
@@ -40,6 +40,7 @@ mod gamepad;
 mod guid;
 mod hid;
 mod ids;
+mod ignore;
 mod joystick;
 mod mapping;
 mod models;
@@ -48,7 +49,7 @@ mod rumble;
 mod types;
 
 use gamepad::Events;
-use hid::{HidBackend, HidInfo};
+use hid::{HidBackend, HidInfo, Source};
 use mapping::MappingDb;
 use rumble::Rumbler;
 
@@ -56,7 +57,7 @@ pub use gamepad::{Gamepad, GamepadId};
 pub use guid::Guid;
 pub use hid::Bus;
 pub use joystick::{Joystick, hat};
-pub use types::{Axis, Battery, Button, ButtonLabel, GamepadKind, PowerState, Sensor};
+pub use types::{Axis, Battery, Button, ButtonLabel, Finger, GamepadKind, PowerState, Sensor};
 
 /// This system's name in SDL's mappings.
 pub(crate) const PLATFORM: &str = if cfg!(windows) {
@@ -156,6 +157,15 @@ pub enum EventKind {
         /// between two events of the same controller.
         sensor_time: Duration,
     },
+    /// A finger has touched a touchpad, moved on it or left it.
+    Touch {
+        /// The touchpad's number. If there are two, 0 is the left one.
+        touchpad: usize,
+        /// The finger's number, which it has until it leaves.
+        finger: usize,
+        /// Where it is now.
+        state: Finger,
+    },
     /// The battery's state has changed.
     Battery(Battery),
     /// A joystick axis has moved. Only with [`Gamepads::set_raw_events`], as
@@ -185,13 +195,18 @@ pub enum EventKind {
 /// What to do with a device that the system has.
 enum State {
     Open(Box<Gamepad>),
+    /// A dongle without a controller.
+    Waiting(Box<Gamepad>),
+    /// Something that its driver can't read.
+    Unsupported,
     /// It could not be opened, or has stopped to answer. The next change of
     /// the system's devices is a reason to try again.
     Failed,
 }
 
 struct Device {
-    path: String,
+    /// Two for a pair of Joy-Cons.
+    paths: Vec<String>,
     state: State,
 }
 
@@ -209,6 +224,7 @@ pub struct Gamepads {
     rumbler: Rumbler,
     events: Events,
     accepts_input: bool,
+    pairs_joycons: bool,
     epoch: Instant,
 }
 
@@ -236,13 +252,15 @@ impl Gamepads {
             backend,
             devices: Vec::new(),
             last_id: 0,
-            mappings: MappingDb::default(),
+            mappings: MappingDb::with_known(),
             rumbler: Rumbler::default(),
             events: Events::default(),
             accepts_input: true,
+            pairs_joycons: true,
             epoch: Instant::now(),
         };
         this.find_devices(Duration::ZERO);
+        this.pair_joycons(Duration::ZERO);
         this
     }
 
@@ -256,20 +274,65 @@ impl Gamepads {
     }
 
     fn update_at(&mut self, now: Duration) {
+        // One that is charged from this computer is often still connected over
+        // Bluetooth too.
+        let wired: Vec<_> = self
+            .iter()
+            .filter(|gamepad| gamepad.bus() == Bus::Usb)
+            .flat_map(addresses)
+            .collect();
+        let is_double = |gamepad: &Gamepad| {
+            gamepad.bus() == Bus::Bluetooth
+                && addresses(gamepad).any(|address| wired.contains(&address))
+        };
+        let mut players: Vec<_> = self.iter().map(Gamepad::player).collect();
+        let mut halves = Vec::new();
         for device in &mut self.devices {
-            if let State::Open(gamepad) = &mut device.state
-                && let Err(err) = gamepad.update(now, &mut self.events)
-            {
-                log::info!("lost the gamepad {:?}: {err}", gamepad.name());
-                remove(gamepad, now, &mut self.events);
-                device.state = State::Failed;
-            }
+            device.state = match std::mem::replace(&mut device.state, State::Failed) {
+                State::Open(mut gamepad) => match gamepad.update(now, &mut self.events) {
+                    Ok(()) if gamepad.is_connected() && !is_double(&gamepad) => {
+                        State::Open(gamepad)
+                    }
+                    Ok(()) => {
+                        log::info!("the gamepad {:?} has been disconnected", gamepad.name());
+                        remove(&mut gamepad, now, &mut self.events);
+                        halves.append(&mut gamepad.take_halves());
+                        State::Waiting(gamepad)
+                    }
+                    Err(err) => {
+                        log::info!("lost the gamepad {:?}: {err}", gamepad.name());
+                        remove(&mut gamepad, now, &mut self.events);
+                        State::Failed
+                    }
+                },
+                State::Waiting(mut gamepad) => match gamepad.wait(now) {
+                    // One that is silent may only seem to be there.
+                    Ok(true) if gamepad.is_connected() && !is_double(&gamepad) => {
+                        let player = first_free(&players);
+                        players.push(player);
+                        self.last_id += 1;
+                        let id = GamepadId(self.last_id);
+                        gamepad.renew(id, player, &self.mappings, self.accepts_input);
+                        log::info!("found the gamepad {gamepad:?}");
+                        self.events.push(id, now, EventKind::Added);
+                        State::Open(gamepad)
+                    }
+                    Ok(_) => State::Waiting(gamepad),
+                    Err(err) => {
+                        log::info!("lost a dongle: {err}");
+                        State::Failed
+                    }
+                },
+                state => state,
+            };
         }
+        self.add_halves(halves);
         let count = self.backend.change_count();
         if self.change_count != count {
             self.change_count = count;
             self.find_devices(now);
         }
+        self.pair_joycons(now);
     }
 
     /// The oldest event that hasn't been read yet.
@@ -283,7 +346,7 @@ impl Gamepads {
             .iter()
             .filter_map(|device| match &device.state {
                 State::Open(gamepad) => Some(&**gamepad),
-                State::Failed => None,
+                _ => None,
             })
     }
 
@@ -292,7 +355,7 @@ impl Gamepads {
         let devices = self.devices.iter_mut();
         devices.filter_map(|device| match &mut device.state {
             State::Open(gamepad) => Some(&mut **gamepad),
-            State::Failed => None,
+            _ => None,
         })
     }
 
@@ -313,6 +376,86 @@ impl Gamepads {
         self.accepts_input = is_enabled;
         for gamepad in self.iter_mut() {
             gamepad.set_accepts_input(is_enabled);
+        }
+    }
+
+    /// Sets whether a left and a right Joy-Con are one gamepad, as they are at
+    /// first. Otherwise each is a small one of its own, held sideways.
+    pub fn set_joycon_pairs(&mut self, is_enabled: bool) {
+        self.pairs_joycons = is_enabled;
+        if is_enabled {
+            // The next update does it.
+            return;
+        }
+        let now = self.epoch.elapsed();
+        let mut halves = Vec::new();
+        for device in &mut self.devices {
+            if let State::Open(gamepad) = &mut device.state
+                && device.paths.len() > 1
+            {
+                gamepad.stop_rumble();
+                remove(gamepad, now, &mut self.events);
+                halves.append(&mut gamepad.take_halves());
+            }
+        }
+        self.add_halves(halves);
+    }
+
+    /// Takes back Joy-Cons that were in pairs. Each is open again as soon as it
+    /// sends something.
+    fn add_halves(&mut self, halves: Vec<Gamepad>) {
+        if halves.is_empty() {
+            return;
+        }
+        let is_half = |path: &String| halves.iter().any(|half| half.path() == path);
+        self.devices
+            .retain(|device| !device.paths.iter().any(is_half));
+        self.devices.extend(halves.into_iter().map(|half| Device {
+            paths: vec![half.path().to_owned()],
+            state: State::Waiting(Box::new(half)),
+        }));
+    }
+
+    /// `HIDAPI_CreateCombinedJoyCons`.
+    fn pair_joycons(&mut self, now: Duration) {
+        while self.pairs_joycons {
+            let find = |side| {
+                self.devices.iter().position(|device| {
+                    matches!(&device.state, State::Open(half) if half.joycon_side() == Some(side))
+                })
+            };
+            let (Some(left), Some(right)) = (find(0), find(1)) else {
+                return;
+            };
+            let mut paths = Vec::new();
+            let halves = [left, right].map(|index| {
+                let device = &mut self.devices[index];
+                paths.append(&mut device.paths);
+                match std::mem::replace(&mut device.state, State::Failed) {
+                    State::Open(mut half) => {
+                        half.stop_rumble();
+                        remove(&mut half, now, &mut self.events);
+                        self.events.forget_unseen(half.id());
+                        *half
+                    }
+                    _ => unreachable!("both were just found"),
+                }
+            });
+            self.devices.retain(|device| !device.paths.is_empty());
+            let players: Vec<_> = self.iter().map(Gamepad::player).collect();
+            self.last_id += 1;
+            let id = GamepadId(self.last_id);
+            let shared = gamepad::Shared {
+                mappings: &self.mappings,
+                rumbler: self.rumbler.clone(),
+                epoch: self.epoch,
+            };
+            let mut gamepad = Gamepad::pair(id, halves, first_free(&players), shared);
+            gamepad.set_accepts_input(self.accepts_input);
+            log::info!("found the gamepad {gamepad:?}");
+            self.events.push(id, now, EventKind::Added);
+            let state = State::Open(Box::new(gamepad));
+            self.devices.push(Device { paths, state });
         }
     }
 
@@ -338,8 +481,8 @@ impl Gamepads {
     /// Adds all mappings for this system from the text of a file such as
     /// `gamecontrollerdb.txt` and returns how many. Bad lines are skipped.
     ///
-    /// The controllers that this crate knows so far have mappings already, and
-    /// the lines of the well-known file are not for the way it reads them. Use
+    /// Most known controllers have mappings already. See
+    /// [`Gamepad::has_mapping`] for those that don't, and use
     /// [`Gamepad::mapping`] for a line to start from.
     pub fn add_mappings(&mut self, text: &str) -> usize {
         let count = self.mappings.add_all(text, PLATFORM);
@@ -360,75 +503,131 @@ impl Gamepads {
 
     /// `HIDAPI_UpdateDeviceList`.
     fn find_devices(&mut self, now: Duration) {
-        let found = match self.backend.enumerate() {
+        let mut found = match self.backend.enumerate() {
             Ok(found) => found,
             Err(err) => {
                 log::warn!("could not look for gamepads: {err}");
                 return;
             }
         };
-        self.devices.retain_mut(|device| match &mut device.state {
-            State::Failed => false,
-            State::Open(gamepad) => {
-                let is_present = found.iter().any(|info| info.path == device.path);
-                if !is_present {
-                    remove(gamepad, now, &mut self.events);
+        let is_found = |path: &str| found.iter().any(|info| info.path == path);
+        let mut halves = Vec::new();
+        self.devices.retain_mut(|device| {
+            let is_present = device.paths.iter().all(|path| is_found(path));
+            match &mut device.state {
+                State::Failed => false,
+                State::Waiting(_) | State::Unsupported => is_present,
+                State::Open(gamepad) => {
+                    if !is_present {
+                        remove(gamepad, now, &mut self.events);
+                        halves.append(&mut gamepad.take_halves());
+                    }
+                    is_present
                 }
-                is_present
             }
         });
+        halves.retain(|half| is_found(half.path()));
+        self.add_halves(halves);
+        // What Windows reads has to wait for what the drivers here can't.
+        found.sort_by_key(|info| info.source != Source::Hid);
         for info in &found {
-            // As in SDL, a driver of ours knows more than XInput does.
+            if ignore::is_ignored(info) {
+                log::debug!("ignored {info:?}");
+                continue;
+            }
+            // As in SDL, a driver of ours knows more than Windows does.
             let is_same_model = |other: &HidInfo| {
                 (other.vendor_id, other.product_id) == (info.vendor_id, info.product_id)
             };
             let is_better = |other: &HidInfo| {
-                other.xinput.is_none() && is_same_model(other) && drivers::find(other).is_some()
+                other.source == Source::Hid
+                    && is_same_model(other)
+                    && drivers::is_supported(other)
+                    && !self.devices.iter().any(|device| {
+                        device.paths.contains(&other.path)
+                            && matches!(device.state, State::Unsupported)
+                    })
             };
-            if info.xinput.is_some() && found.iter().any(is_better) {
+            if info.source != Source::Hid && found.iter().any(is_better) {
                 log::debug!("left {info:?} to its own driver");
                 continue;
             }
-            if !self.devices.iter().any(|device| device.path == info.path) {
+            let mut devices = self.devices.iter();
+            if !devices.any(|device| device.paths.contains(&info.path)) {
                 self.add_device(info.clone(), now);
             }
         }
     }
 
     fn add_device(&mut self, info: HidInfo, now: Duration) {
-        let Some(start) = drivers::find(&info) else {
+        if !drivers::is_supported(&info) {
             log::debug!("no driver for {info:?}");
             return;
-        };
-        let path = info.path.clone();
+        }
+        let paths = vec![info.path.clone()];
         // As in SDL, the device gets a moment to be ready.
         std::thread::sleep(Duration::from_millis(10));
-        let device = match self.backend.open(&path) {
+        let device = match self.backend.open(&info.path) {
             Ok(device) => device,
             Err(err) => {
                 log::warn!("could not open the gamepad {info:?}: {err}");
                 let state = State::Failed;
-                self.devices.push(Device { path, state });
+                self.devices.push(Device { paths, state });
                 return;
             }
         };
-        let start = start(&info, &*device);
+        let Some(start) = drivers::start(&info, &*device) else {
+            log::debug!("the driver can't read {info:?}");
+            let state = State::Unsupported;
+            self.devices.push(Device { paths, state });
+            return;
+        };
         self.last_id += 1;
+        let players: Vec<_> = self.iter().map(Gamepad::player).collect();
+        let shared = gamepad::Shared {
+            mappings: &self.mappings,
+            rumbler: self.rumbler.clone(),
+            epoch: self.epoch,
+        };
         let mut gamepad = Gamepad::new(
             GamepadId(self.last_id),
             info,
             device,
             start,
-            &self.mappings,
-            self.rumbler.clone(),
-            self.epoch,
+            first_free(&players),
+            shared,
         );
         gamepad.set_accepts_input(self.accepts_input);
-        log::info!("found the gamepad {gamepad:?}");
-        self.events.push(gamepad.id(), now, EventKind::Added);
-        let state = State::Open(Box::new(gamepad));
-        self.devices.push(Device { path, state });
+        let is_double = gamepad.bus() == Bus::Bluetooth
+            && self
+                .iter()
+                .filter(|other| other.bus() == Bus::Usb)
+                .flat_map(addresses)
+                .any(|address| addresses(&gamepad).any(|other| other == address));
+        let state = if gamepad.is_connected() && !is_double {
+            log::info!("found the gamepad {gamepad:?}");
+            self.events.push(gamepad.id(), now, EventKind::Added);
+            State::Open(Box::new(gamepad))
+        } else {
+            State::Waiting(Box::new(gamepad))
+        };
+        self.devices.push(Device { paths, state });
     }
+}
+
+/// The first number that no player has.
+fn first_free(players: &[usize]) -> usize {
+    (0..)
+        .find(|player| !players.contains(player))
+        .unwrap_or_default()
+}
+
+/// What tells that two devices are the same controller. A pair of Joy-Cons has
+/// two of them.
+fn addresses(gamepad: &Gamepad) -> impl Iterator<Item = (u16, String)> {
+    let serials = gamepad.serial().into_iter();
+    let serials = serials.flat_map(|serials| serials.split(','));
+    serials.map(|serial| (gamepad.vendor_id(), serial.to_owned()))
 }
 
 fn remove(gamepad: &mut Gamepad, now: Duration, events: &mut Events) {
@@ -439,7 +638,7 @@ fn remove(gamepad: &mut Gamepad, now: Duration, events: &mut Events) {
 impl Drop for Gamepads {
     /// Stops all rumble.
     fn drop(&mut self) {
-        self.iter_mut().for_each(Gamepad::stop_rumble);
+        self.iter_mut().for_each(Gamepad::close);
         self.rumbler.stop();
     }
 }

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::types::{Battery, Sensor};
+use crate::types::{Battery, Finger, Sensor};
 
 /// The directions of a hat, which is what a directional pad is to HID. Several
 /// can be set at once.
@@ -59,6 +59,11 @@ pub(crate) enum Change {
         data: [f32; 3],
         sensor_time: Duration,
     },
+    Touch {
+        touchpad: usize,
+        finger: usize,
+        state: Finger,
+    },
     Battery(Battery),
 }
 
@@ -72,6 +77,8 @@ pub struct Joystick {
     buttons: Vec<bool>,
     hats: Vec<u8>,
     sensors: Vec<SensorState>,
+    /// The fingers of each touchpad.
+    touchpads: Vec<Vec<Finger>>,
     battery: Option<Battery>,
     /// Whether presses count. If not, only releases do.
     pub(crate) accepts_input: bool,
@@ -102,12 +109,12 @@ impl Joystick {
     /// Makes a joystick with the six axes of a gamepad at rest, the triggers
     /// at the end, and one hat.
     pub(crate) fn new_gamepad(buttons: usize) -> Self {
-        Self::with_rest([0, 0, 0, 0, i16::MIN, i16::MIN], buttons)
+        Self::with_rest(&[0, 0, 0, 0, i16::MIN, i16::MIN], buttons)
     }
 
     /// Makes a joystick whose axes have these values at rest, with one hat.
-    pub(crate) fn with_rest(axes: [i16; 6], buttons: usize) -> Self {
-        let axis = |rest| AxisState {
+    pub(crate) fn with_rest(axes: &[i16], buttons: usize) -> Self {
+        let axis = |&rest| AxisState {
             value: rest,
             zero: rest,
             initial_value: rest,
@@ -115,9 +122,27 @@ impl Joystick {
             ..Default::default()
         };
         Self {
-            axes: axes.map(axis).to_vec(),
+            axes: axes.iter().map(axis).collect(),
             buttons: vec![false; buttons],
             hats: vec![hat::CENTERED],
+            accepts_input: true,
+            ..Default::default()
+        }
+    }
+
+    /// Adds axes that are at the least value at rest, as triggers are.
+    pub(crate) fn add_axes_at_min(&mut self, count: usize) {
+        let others = Self::with_rest(&vec![i16::MIN; count], 0);
+        self.axes.extend(others.axes);
+    }
+
+    /// Makes a joystick with any number of parts. The first value of an axis is
+    /// taken for the one at rest.
+    pub(crate) fn new_generic(axes: usize, buttons: usize, hats: usize) -> Self {
+        Self {
+            axes: vec![AxisState::default(); axes],
+            buttons: vec![false; buttons],
+            hats: vec![hat::CENTERED; hats],
             accepts_input: true,
             ..Default::default()
         }
@@ -130,6 +155,12 @@ impl Joystick {
             is_enabled: false,
             data: [0.0; 3],
         });
+    }
+
+    pub(crate) fn add_sensors_of(&mut self, other: &Self) {
+        for sensor in &other.sensors {
+            self.add_sensor(sensor.kind, sensor.rate);
+        }
     }
 
     fn find_sensor(&self, kind: Sensor) -> Option<&SensorState> {
@@ -253,6 +284,46 @@ impl Joystick {
         }
     }
 
+    /// Adds a touchpad that knows this many fingers.
+    pub(crate) fn add_touchpad(&mut self, fingers: usize) {
+        self.touchpads.push(vec![Finger::default(); fingers]);
+    }
+
+    pub(crate) fn touchpads(&self) -> &[Vec<Finger>] {
+        &self.touchpads
+    }
+
+    /// `SDL_SendJoystickTouchpad`, with the position and the pressure of a
+    /// finger that is there.
+    pub(crate) fn send_touch(&mut self, touchpad: usize, finger: usize, touch: Option<[f32; 3]>) {
+        let fingers = self.touchpads.get_mut(touchpad);
+        let Some(last) = fingers.and_then(|fingers| fingers.get_mut(finger)) else {
+            return;
+        };
+        let state = match touch.map(|touch| touch.map(|value| value.clamp(0.0, 1.0))) {
+            Some(_) if !self.accepts_input => return,
+            Some([x, y, pressure]) => Finger {
+                is_down: true,
+                x,
+                y,
+                pressure,
+            },
+            None => Finger {
+                is_down: false,
+                pressure: 0.0,
+                ..*last
+            },
+        };
+        if state != *last {
+            *last = state;
+            self.changes.push(Change::Touch {
+                touchpad,
+                finger,
+                state,
+            });
+        }
+    }
+
     /// `SDL_SendJoystickPowerInfo`.
     pub(crate) fn send_battery(&mut self, battery: Battery) {
         if self.battery != Some(battery) {
@@ -271,6 +342,11 @@ impl Joystick {
         }
         for hat in 0..self.hats.len() {
             self.send_hat(hat, hat::CENTERED);
+        }
+        for touchpad in 0..self.touchpads.len() {
+            for finger in 0..self.touchpads[touchpad].len() {
+                self.send_touch(touchpad, finger, None);
+            }
         }
     }
 }
@@ -318,6 +394,36 @@ mod tests {
                 Change::Axis { axis: 0, value: 0 }
             ]
         );
+    }
+
+    #[test]
+    fn a_finger_that_leaves_stays_where_it_was() {
+        let mut joystick = Joystick::new_gamepad(0);
+        joystick.add_touchpad(2);
+        joystick.send_touch(0, 1, None);
+        assert_eq!(joystick.take_changes(), []);
+        joystick.send_touch(0, 1, Some([0.25, 1.5, 1.0]));
+        joystick.send_touch(0, 1, Some([0.25, 1.0, 1.0]));
+        assert_eq!(joystick.take_changes().len(), 1);
+        joystick.recenter();
+        let state = Finger {
+            is_down: false,
+            x: 0.25,
+            y: 1.0,
+            pressure: 0.0,
+        };
+        let (touchpad, finger) = (0, 1);
+        let expected = Change::Touch {
+            touchpad,
+            finger,
+            state,
+        };
+        assert_eq!(joystick.take_changes(), [expected]);
+        joystick.accepts_input = false;
+        joystick.send_touch(0, 0, Some([0.5; 3]));
+        joystick.send_touch(1, 0, Some([0.5; 3]));
+        joystick.send_touch(0, 2, Some([0.5; 3]));
+        assert_eq!(joystick.take_changes(), []);
     }
 
     #[test]

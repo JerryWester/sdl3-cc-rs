@@ -34,20 +34,29 @@ const BATTERY_UNKNOWN: u8 = 0xff;
 
 struct XInputDriver;
 
-pub(super) fn start(_: &HidInfo, _: &dyn HidDevice) -> Start {
-    Start {
+pub(super) fn start(_: &HidInfo, _: &dyn HidDevice) -> Option<Start> {
+    Some(Start {
         driver: Box::new(XInputDriver),
         name: None,
         serial: None,
-    }
+        kind: None,
+        ids: None,
+        guid_type: 0,
+        guid_version: None,
+    })
 }
 
 impl Driver for XInputDriver {
     fn joystick(&self) -> Joystick {
-        Joystick::with_rest([0, 0, i16::MIN, 0, 0, i16::MIN], BUTTONS.len())
+        Joystick::with_rest(&[0, 0, i16::MIN, 0, 0, i16::MIN], BUTTONS.len())
     }
 
-    fn update(&mut self, device: &dyn HidDevice, joystick: &mut Joystick) -> io::Result<()> {
+    fn update(
+        &mut self,
+        device: &dyn HidDevice,
+        joystick: &mut Joystick,
+        _: Duration,
+    ) -> io::Result<()> {
         let mut report = [0; REPORT_LENGTH];
         while device.read(&mut report, Duration::ZERO)? == REPORT_LENGTH {
             handle_report(joystick, &report);

@@ -16,9 +16,10 @@ use windows_sys::Win32::UI::Input::XboxController::{
     BATTERY_DEVTYPE_GAMEPAD, XINPUT_BATTERY_INFORMATION, XINPUT_CAPABILITIES, XINPUT_FLAG_GAMEPAD,
     XINPUT_GAMEPAD, XINPUT_STATE, XINPUT_VIBRATION, XUSER_MAX_COUNT,
 };
+use windows_sys::core::PCWSTR;
 use windows_sys::w;
 
-use super::{HidDevice, HidInfo};
+use super::{HidDevice, HidInfo, Source};
 use crate::drivers::xinput::REPORT_LENGTH;
 
 /// The ids for controllers that don't have any: Microsoft, and any controller
@@ -61,12 +62,24 @@ pub(super) struct XInput {
     get_battery: Option<GetBattery>,
 }
 
+/// Loads one of Windows' own libraries.
+///
+/// # Safety
+///
+/// The name has to end with a zero.
+pub(super) unsafe fn system_library(name: PCWSTR) -> Option<HMODULE> {
+    // SAFETY: The caller promises that the name is fine.
+    let library =
+        unsafe { LoadLibraryExW(name, std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    (!library.is_null()).then_some(library)
+}
+
 /// Finds a function by its name, which has to end with a zero, or its number.
 ///
 /// # Safety
 ///
 /// `F` has to be the type of a pointer to this function.
-unsafe fn function<F: Copy>(library: HMODULE, name: *const u8) -> Option<F> {
+pub(super) unsafe fn function<F: Copy>(library: HMODULE, name: *const u8) -> Option<F> {
     const { assert!(size_of::<F>() == size_of::<unsafe extern "system" fn() -> isize>()) };
     // SAFETY: The library is loaded, and the name is one as documented.
     let function = unsafe { GetProcAddress(library, name) }?;
@@ -81,12 +94,10 @@ impl XInput {
             w!("xinput1_3.dll"),
             w!("xinput9_1_0.dll"),
         ];
-        let library = names.into_iter().find_map(|name| {
-            // SAFETY: The name ends with a zero.
-            let library =
-                unsafe { LoadLibraryExW(name, std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-            (!library.is_null()).then_some(library)
-        });
+        // SAFETY: The names end with a zero.
+        let library = names
+            .into_iter()
+            .find_map(|name| unsafe { system_library(name) });
         let Some(library) = library else {
             log::warn!("Windows has no XInput, so Xbox controllers won't work");
             return None;
@@ -125,7 +136,7 @@ impl XInput {
                 product_id,
                 version,
                 product: format!("XInput {} #{}", subtype_name(subtype), user + 1),
-                xinput: Some(subtype),
+                source: Source::XInput(subtype),
                 ..Default::default()
             })
         })

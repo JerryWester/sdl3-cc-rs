@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::hid::Source;
 use crate::hid::fake::{FakeDevice, FakeSystem};
 use crate::ids::*;
 
@@ -315,7 +316,7 @@ fn xinput_info(product_id: u16) -> HidInfo {
         product_id,
         version: 0x0114,
         product: "XInput Controller #1".to_owned(),
-        xinput: Some(1),
+        source: Source::XInput(1),
         ..Default::default()
     }
 }
@@ -402,4 +403,357 @@ fn xinput_can_have_another_mapping() {
     let gamepad = gamepads.iter().next().unwrap();
     assert_eq!(gamepad.name(), "Pad");
     assert!(!gamepad.has_button(Button::West));
+}
+
+fn generic(product_id: u16) -> (Arc<FakeDevice>, Gamepads) {
+    let (system, device) = (
+        Arc::new(FakeSystem::default()),
+        Arc::new(FakeDevice::default()),
+    );
+    // Six axes, 13 buttons, a hat, and rumble.
+    device.set_feature(&[0, 6, 13, 1, 1]);
+    let info = HidInfo {
+        path: "DirectInput#one".to_owned(),
+        vendor_id: 0x046d,
+        product_id,
+        manufacturer: "Maker".to_owned(),
+        product: "Pad".to_owned(),
+        bus: Bus::Bluetooth,
+        source: Source::DirectInput,
+        ..Default::default()
+    };
+    system.plug(info, &device);
+    let gamepads = Gamepads::with_backend(Box::new(system));
+    (device, gamepads)
+}
+
+#[test]
+fn generic_controllers_use_known_mappings() {
+    // Logitech Dual Action, or F310 with the switch at D.
+    let (device, mut gamepads) = generic(0xc216);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.has_mapping());
+    assert!(gamepad.can_rumble());
+    assert!(gamepad.guid().to_string().starts_with("0300"));
+    assert!(
+        gamepad
+            .guid()
+            .to_string()
+            .ends_with("6d04000016c2000000000000")
+    );
+    events(&mut gamepads);
+    // The state at the start is no movement.
+    device.push(&[0, 0, 0, 0]);
+    gamepads.update_at(ms(1));
+    assert_eq!(events(&mut gamepads), []);
+    device.push(&[1, 1, 128, 0]);
+    device.push(&[0, 0, 0xff, 0x7f]);
+    device.push(&[2, 0, 0x28, 0x23]);
+    device.push(&[9, 9, 9, 9]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.is_pressed(Button::South));
+    assert!(gamepad.is_pressed(Button::DpadRight));
+    assert_eq!(gamepad.axis(Axis::LeftX), 32767);
+}
+
+#[test]
+fn unknown_controllers_can_get_a_mapping() {
+    let (device, mut gamepads) = generic(0x0001);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(!gamepad.has_mapping());
+    assert_eq!(gamepad.joystick().buttons().len(), 13);
+    let guid = gamepad.guid();
+    device.push(&[1, 12, 1, 0]);
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.joystick().buttons()[12]);
+    assert!(!gamepad.is_pressed(Button::South));
+    gamepads
+        .add_mapping(&format!("{guid},My pad,a:b11,"))
+        .unwrap();
+    device.push(&[1, 11, 1, 0]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.is_pressed(Button::South));
+    assert_eq!(gamepad.name(), "My pad");
+}
+
+#[test]
+fn a_dongle_comes_without_a_controller() {
+    let (system, device) = (
+        Arc::new(FakeSystem::default()),
+        Arc::new(FakeDevice::default()),
+    );
+    let dongle = HidInfo {
+        path: "dongle".to_owned(),
+        vendor_id: VENDOR_VALVE,
+        product_id: STEAM_PROTEUS_DONGLE,
+        interface: Some(2),
+        ..Default::default()
+    };
+    system.plug(dongle, &device);
+    let mut gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    let state = |buttons: u32| {
+        let mut report = vec![0; 46];
+        report[0] = 0x42;
+        report[2..6].copy_from_slice(&buttons.to_le_bytes());
+        report
+    };
+    assert_eq!(events(&mut gamepads), []);
+    assert_eq!(gamepads.iter().count(), 0);
+
+    device.push(&[0x79, 2]);
+    device.push(&state(1));
+    gamepads.update_at(ms(1));
+    assert_eq!(events(&mut gamepads), [EventKind::Added]);
+    gamepads.update_at(ms(2));
+    assert_eq!(events(&mut gamepads), [button(Button::South, true)]);
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    assert_eq!(gamepad.name(), "Steam Controller");
+    assert_eq!(gamepad.kind(), GamepadKind::Steam);
+    let first = gamepad.id();
+    // It is told to be no mouse, at once and then every 3 seconds.
+    assert_eq!(device.features_sent.lock().unwrap().len(), 1);
+    gamepad.set_sensor_enabled(Sensor::Gyroscope, true).unwrap();
+    gamepad
+        .set_sensor_enabled(Sensor::Accelerometer, true)
+        .unwrap();
+    gamepads.update_at(ms(3002));
+    let sent = device.features_sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0][..7], [1, 0x87, 3, 9, 0, 0, 0]);
+    assert_eq!(sent[2][..9], [1, 0x87, 6, 9, 0, 0, 48, 0x18, 0]);
+
+    // Turned off, then on again with something pressed from before.
+    device.push(&[0x79, 1]);
+    gamepads.update_at(ms(3003));
+    let expected = [button(Button::South, false), EventKind::Removed];
+    assert_eq!(events(&mut gamepads), expected);
+    assert!(gamepads.get(first).is_none());
+    device.push(&state(0));
+    gamepads.update_at(ms(3004));
+    assert_eq!(events(&mut gamepads), [EventKind::Added]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_ne!(gamepad.id(), first);
+    assert_eq!(gamepad.sensor(Sensor::Gyroscope), None);
+
+    system.unplug("dongle");
+    gamepads.update_at(ms(3005));
+    assert_eq!(events(&mut gamepads), [EventKind::Removed]);
+}
+
+#[test]
+fn a_cable_is_better_than_bluetooth() {
+    let system = Arc::new(FakeSystem::default());
+    let dualsense = |path: &str, bus| HidInfo {
+        path: path.to_owned(),
+        vendor_id: VENDOR_SONY,
+        product_id: DS5,
+        serial: "A1B2C3D4E5F6".to_owned(),
+        bus,
+        ..Default::default()
+    };
+    let bluetooth = Arc::new(FakeDevice::default());
+    system.plug(dualsense("bluetooth", Bus::Bluetooth), &bluetooth);
+    let mut gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    let path = |gamepads: &Gamepads| -> Vec<String> {
+        gamepads
+            .iter()
+            .map(|gamepad| gamepad.path().to_owned())
+            .collect()
+    };
+    assert_eq!(path(&gamepads), ["bluetooth"]);
+    assert_eq!(events(&mut gamepads), [EventKind::Added]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "DualSense Wireless Controller");
+    assert_eq!(gamepad.kind(), GamepadKind::Ps5);
+    assert!(gamepad.has_button(Button::Touchpad));
+
+    let usb = Arc::new(FakeDevice::default());
+    system.plug(dualsense("usb", Bus::Usb), &usb);
+    gamepads.update_at(ms(1));
+    gamepads.update_at(ms(2));
+    assert_eq!(path(&gamepads), ["usb"]);
+    let expected = [EventKind::Added, EventKind::Removed];
+    assert_eq!(events(&mut gamepads), expected);
+
+    system.unplug("usb");
+    gamepads.update_at(ms(3));
+    // The other one can still be listed without being there.
+    gamepads.update_at(ms(4));
+    assert_eq!(gamepads.iter().count(), 0);
+    bluetooth.push(&[1, 128, 128, 128, 128, 8, 0, 0, 0, 0]);
+    gamepads.update_at(ms(5));
+    assert_eq!(path(&gamepads), ["bluetooth"]);
+    let expected = [EventKind::Removed, EventKind::Added];
+    assert_eq!(events(&mut gamepads), expected);
+}
+
+#[test]
+fn windows_reads_what_the_drivers_cannot() {
+    // It could be for a PlayStation, but says that it isn't.
+    let hid = HidInfo {
+        path: "hid".to_owned(),
+        vendor_id: 0x0f0d,
+        product_id: 0xfffe,
+        ..Default::default()
+    };
+    let other = HidInfo {
+        path: "directinput".to_owned(),
+        source: Source::DirectInput,
+        ..hid.clone()
+    };
+    let system = Arc::new(FakeSystem::default());
+    let device = Arc::new(FakeDevice::default());
+    device.set_feature(&[0, 6, 13, 1, 1]);
+    // The order must not matter.
+    system.plug(other, &device);
+    system.plug(hid, &Arc::new(FakeDevice::default()));
+    let mut gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    let path = |gamepads: &Gamepads| gamepads.iter().map(|g| g.path().to_owned()).next();
+    assert_eq!(path(&gamepads).as_deref(), Some("directinput"));
+    assert_eq!(gamepads.iter().count(), 1);
+
+    // It isn't asked again when something else changes.
+    let opened = system.opened.load(Ordering::Relaxed);
+    system.plug(info("one"), &self::device());
+    gamepads.update_at(ms(1));
+    assert_eq!(gamepads.iter().count(), 2);
+    assert_eq!(system.opened.load(Ordering::Relaxed), opened + 1);
+}
+
+/// One controller of a model whose mapping its driver has a part in.
+fn single(ids: (u16, u16), device: &Arc<FakeDevice>) -> Gamepads {
+    let system = Arc::new(FakeSystem::default());
+    let mut info = info("one");
+    (info.vendor_id, info.product_id) = ids;
+    system.plug(info, device);
+    Gamepads::with_backend(Box::new(system))
+}
+
+#[test]
+fn a_gamecube_controller_has_its_own_mapping() {
+    let device = Arc::new(FakeDevice::default());
+    let rest = [0, 0, 128, 127, 127, 128, 40, 40, 0];
+    device.push(&rest);
+    device.push(&rest);
+    let mut gamepads = single(GAMECUBE_ADAPTERS[0], &device);
+    gamepads.update_at(ms(1));
+    // X, L pressed all the way, and the stick up, which is 0 here.
+    device.push(&[0x11, 0, 128, 0, 127, 128, 216, 40, 0]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.kind(), GamepadKind::GameCube);
+    assert!(gamepad.is_pressed(Button::East) && gamepad.is_pressed(Button::Misc3));
+    assert_eq!(gamepad.label(Button::East), Some(ButtonLabel::X));
+    assert_eq!(gamepad.axis(Axis::LeftY), -32768);
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 0);
+}
+
+#[test]
+fn an_sinput_controller_says_what_its_buttons_are() {
+    let device = Arc::new(FakeDevice::default());
+    device.answer(|report| match report[..2] {
+        [3, 2] => {
+            let mut reply = vec![0; 64];
+            reply[..5].copy_from_slice(&[2, 2, 0, 0, 0x10]);
+            // PlayStation labels, one stick and only Guide next to Start.
+            reply[7] = 0x80;
+            reply[16] = 0x04;
+            vec![reply]
+        }
+        _ => vec![],
+    });
+    let mut gamepads = single(PROGCC, &device);
+    let mut state = [0; 64];
+    state[0] = 1;
+    state[5] = 0x04;
+    device.push(&state);
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.is_pressed(Button::Guide));
+    assert!(gamepad.has_axis(Axis::LeftX) && !gamepad.has_axis(Axis::RightX));
+    assert!(gamepad.has_button(Button::Back) && !gamepad.has_button(Button::Misc1));
+    assert_eq!(gamepad.label(Button::South), Some(ButtonLabel::Cross));
+}
+
+#[test]
+fn a_flydigi_controller_has_the_buttons_of_its_model() {
+    let device = Arc::new(FakeDevice::default());
+    device.answer(|report| {
+        let mut reply = vec![0; 32];
+        reply[..3].copy_from_slice(&[0x5a, 0xa5, report[3]]);
+        // An Apex 5 that programs may have.
+        (reply[5], reply[15], reply[16]) = (128, 0x70, 0x31);
+        (reply[6], reply[9]) = (1, 1);
+        vec![reply]
+    });
+    let gamepads = single(FLYDIGI_APEX_5, &device);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.name(), "Flydigi Apex 5");
+    assert!(gamepad.has_button(Button::LeftPaddle2) && gamepad.has_button(Button::Misc3));
+    assert!(!gamepad.has_button(Button::Misc4));
+}
+
+#[test]
+fn a_touchpad_and_a_light() {
+    let device = Arc::new(FakeDevice::default());
+    device.answer(|report| match report[..2] {
+        [3, 2] => {
+            let mut reply = vec![0; 64];
+            reply[..2].copy_from_slice(&[2, 2]);
+            // A touchpad for one finger, and the light.
+            reply[5] = 0x03;
+            reply[18..20].copy_from_slice(&[1, 1]);
+            vec![reply]
+        }
+        _ => vec![],
+    });
+    let mut gamepads = single(PROGCC, &device);
+    while gamepads.next_event().is_some() {}
+    let mut state = [0; 64];
+    state[0] = 1;
+    state[40] = 0x40;
+    device.push(&state);
+    gamepads.update_at(ms(1));
+    let expected = Finger {
+        is_down: true,
+        x: 0.5,
+        y: 0.5,
+        pressure: 0.5,
+    };
+    let event = gamepads.next_event().unwrap();
+    let kind = EventKind::Touch {
+        touchpad: 0,
+        finger: 0,
+        state: expected,
+    };
+    assert_eq!(event.kind, kind);
+    // Without the focus, fingers can only leave.
+    gamepads.set_input_enabled(false);
+    device.push(&[1; 64]);
+    state[40] = 0;
+    device.push(&state);
+    device.push(&[1; 64]);
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    assert_eq!(gamepad.touchpad_count(), 1);
+    assert!(!gamepad.fingers(0)[0].is_down);
+    assert!(gamepad.fingers(1).is_empty());
+
+    // The same color again is only sent after a while.
+    device.written.lock().unwrap().clear();
+    for (at, color, count) in [
+        (0, [1, 2, 3], 1),
+        (4999, [1, 2, 3], 1),
+        (5000, [1, 2, 3], 2),
+        (5001, [3, 2, 1], 3),
+    ] {
+        gamepad.set_light_at(color, ms(at)).unwrap();
+        assert_eq!(device.written.lock().unwrap().len(), count);
+    }
+    let result = gamepad.send_effect(&[1, 2, 3]);
+    assert!(matches!(result, Err(Error::Unsupported)));
 }

@@ -13,18 +13,32 @@ is not the original, and SDL's authors have nothing to do with it.
 
 | | State |
 | --- | --- |
-| Windows | Xbox controllers and those that behave like one, and the 8BitDo controllers in the table below |
+| Windows | All controllers. Those without a driver of their own (see below) have only what Windows offers |
 | Linux, browsers | Planned, `Gamepads::new` returns an error |
-| Other controllers, such as those for PlayStation and Switch | Planned |
+| SDL's other drivers, such as those for the Switch 2, the Wii and Nintendo's own GameCube adapter | Planned |
 
 | Controller | Tested with a real one |
 | --- | --- |
 | 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth |
 | Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
+| Steam Controllers of 2015 and 2026 | No |
+| PS4 and PS5 controllers, those of other companies too | No |
+| PS3 controllers of other companies | No |
+| The Steam Deck's built-in controls | No |
+| Amazon Luna, Google Stadia, NVIDIA SHIELD and Hori's HORIPAD for Steam | No |
+| Flydigi's Apex and Vader controllers | No |
+| Controllers with the SInput protocol, such as the ProGCC | No |
+| ZUIKI's MASCON PRO and EVOTOP | No |
+| GameCube controllers at an adapter in PC mode | No |
+| Switch controllers, Joy-Cons, and Nintendo's NES, SNES, N64 and Genesis controllers | No |
+| Other controllers (DirectInput) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
 Buttons (those on the back too), sticks, triggers, rumble, gyroscope,
-accelerometer, battery and hotplug are there, as far as the controller has them.
+accelerometer, touchpads, battery, light and hotplug are there, as far as the
+controller has them. `Gamepad::send_effect` sends a controller what only its kind
+understands, such as the state of a DualSense's triggers. The 8BitDo controllers'
+lights can't be set, as in SDL.
 
 An **8BitDo Ultimate 2** has all its parts only in DInput mode or over
 Bluetooth. For DInput mode, hold B and Home while turning it on. In Xbox mode
@@ -35,6 +49,34 @@ controller's firmware 1.03 or newer.
 **Xbox controllers** are limited by XInput: at most four at a time, no rumble in
 the triggers, and no Share button or paddles. SDL has the same limits unless it
 is told to use another way.
+
+**Steam Controllers** work with a cable, over Bluetooth and through their
+dongles. The right touchpad of the one of 2015 is the right stick, and it can't
+rumble, as in SDL. Both touchpads of the one of 2026 tell where a finger is.
+Close Steam to use them, or start the program from Steam.
+
+**PS4 and PS5 controllers** work with a cable and over Bluetooth. The light shows
+which player it is, until the program sets a color. Over Bluetooth, the
+controller is told to send its motion sensors too. Until it is turned off, other
+programs that don't know this can't read it.
+
+**Switch controllers** work with a cable and over Bluetooth. A left and a right
+Joy-Con are one gamepad together, and a single one is a small gamepad, held
+sideways. `Gamepads::set_joycon_pairs` turns pairs off. Over Bluetooth, the
+battery is only known once a program has turned on a motion sensor, except for
+Joy-Cons.
+
+**Flydigi's Apex 5, Apex 6 and Vader 5 Pro** need "Allow third-party apps to take
+over mappings" in Flydigi's Space Station, if that is running.
+
+**Other controllers** are read with DirectInput, which has no motion sensors and
+no battery. SDL's 310 mappings tell what their buttons are. A controller that
+isn't in that list only has numbers (`Gamepad::has_mapping`) until the program
+adds a mapping, for example from
+[SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB).
+
+Under Steam, controllers that Steam Input takes care of are left to it, as in
+SDL.
 
 ## Using it
 
@@ -60,8 +102,8 @@ loop {
 cargo run --example tester
 ```
 
-It shows what is pressed and rumbles with the triggers. Hold Back and Start
-(`-` and `+`) to end it with a report.
+It shows what is pressed, rumbles with the triggers and changes the light's color. Hold Back and Start
+(`-` and `+`) to end it with a report, which is in `controller-report.txt` too.
 
 ## How it differs from SDL
 
@@ -69,10 +111,9 @@ It shows what is pressed and rumbles with the triggers. Hold Back and Start
   program.
 - The program tells whether it has the focus, with `Gamepads::set_input_enabled`.
 - Devices coming and going are noticed without a window or a message loop.
-- SDL's hints are missing, except in mappings, where they are read from the
-  environment.
-- SDL's table of mappings for generic controllers is missing until there is a
-  driver for these.
+- Most of SDL's hints are missing. Those in mappings and those that Steam sets
+  are read from the environment.
+- Joysticks and wheels are in the same list as gamepads.
 
 ## License
 
