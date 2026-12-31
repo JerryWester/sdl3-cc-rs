@@ -186,6 +186,8 @@ pub enum EventKind {
 /// What to do with a device that the system has.
 enum State {
     Open(Box<Gamepad>),
+    /// A dongle without a controller.
+    Waiting(Box<Gamepad>),
     /// It could not be opened, or has stopped to answer. The next change of
     /// the system's devices is a reason to try again.
     Failed,
@@ -258,13 +260,37 @@ impl Gamepads {
 
     fn update_at(&mut self, now: Duration) {
         for device in &mut self.devices {
-            if let State::Open(gamepad) = &mut device.state
-                && let Err(err) = gamepad.update(now, &mut self.events)
-            {
-                log::info!("lost the gamepad {:?}: {err}", gamepad.name());
-                remove(gamepad, now, &mut self.events);
-                device.state = State::Failed;
-            }
+            device.state = match std::mem::replace(&mut device.state, State::Failed) {
+                State::Open(mut gamepad) => match gamepad.update(now, &mut self.events) {
+                    Ok(()) if gamepad.is_connected() => State::Open(gamepad),
+                    Ok(()) => {
+                        log::info!("the gamepad {:?} has left its dongle", gamepad.name());
+                        remove(&mut gamepad, now, &mut self.events);
+                        State::Waiting(gamepad)
+                    }
+                    Err(err) => {
+                        log::info!("lost the gamepad {:?}: {err}", gamepad.name());
+                        remove(&mut gamepad, now, &mut self.events);
+                        State::Failed
+                    }
+                },
+                State::Waiting(mut gamepad) => match gamepad.wait() {
+                    Ok(()) if gamepad.is_connected() => {
+                        self.last_id += 1;
+                        let id = GamepadId(self.last_id);
+                        gamepad.renew(id, &self.mappings, self.accepts_input);
+                        log::info!("found the gamepad {gamepad:?}");
+                        self.events.push(id, now, EventKind::Added);
+                        State::Open(gamepad)
+                    }
+                    Ok(()) => State::Waiting(gamepad),
+                    Err(err) => {
+                        log::info!("lost a dongle: {err}");
+                        State::Failed
+                    }
+                },
+                State::Failed => State::Failed,
+            };
         }
         let count = self.backend.change_count();
         if self.change_count != count {
@@ -284,7 +310,7 @@ impl Gamepads {
             .iter()
             .filter_map(|device| match &device.state {
                 State::Open(gamepad) => Some(&**gamepad),
-                State::Failed => None,
+                State::Waiting(_) | State::Failed => None,
             })
     }
 
@@ -293,7 +319,7 @@ impl Gamepads {
         let devices = self.devices.iter_mut();
         devices.filter_map(|device| match &mut device.state {
             State::Open(gamepad) => Some(&mut **gamepad),
-            State::Failed => None,
+            State::Waiting(_) | State::Failed => None,
         })
     }
 
@@ -368,14 +394,17 @@ impl Gamepads {
                 return;
             }
         };
-        self.devices.retain_mut(|device| match &mut device.state {
-            State::Failed => false,
-            State::Open(gamepad) => {
-                let is_present = found.iter().any(|info| info.path == device.path);
-                if !is_present {
-                    remove(gamepad, now, &mut self.events);
+        self.devices.retain_mut(|device| {
+            let is_present = found.iter().any(|info| info.path == device.path);
+            match &mut device.state {
+                State::Failed => false,
+                State::Waiting(_) => is_present,
+                State::Open(gamepad) => {
+                    if !is_present {
+                        remove(gamepad, now, &mut self.events);
+                    }
+                    is_present
                 }
-                is_present
             }
         });
         for info in &found {
@@ -431,9 +460,13 @@ impl Gamepads {
             self.epoch,
         );
         gamepad.set_accepts_input(self.accepts_input);
-        log::info!("found the gamepad {gamepad:?}");
-        self.events.push(gamepad.id(), now, EventKind::Added);
-        let state = State::Open(Box::new(gamepad));
+        let state = if gamepad.is_connected() {
+            log::info!("found the gamepad {gamepad:?}");
+            self.events.push(gamepad.id(), now, EventKind::Added);
+            State::Open(Box::new(gamepad))
+        } else {
+            State::Waiting(Box::new(gamepad))
+        };
         self.devices.push(Device { path, state });
     }
 }

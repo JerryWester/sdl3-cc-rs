@@ -2,12 +2,14 @@
 //! `src/joystick/hidapi`.
 
 use std::io;
+use std::time::Duration;
 
 use crate::hid::{HidDevice, HidInfo, Source};
 use crate::joystick::Joystick;
 
 mod eightbitdo;
 pub(crate) mod generic;
+mod steam_triton;
 pub(crate) mod xinput;
 
 /// What reads one open controller.
@@ -15,8 +17,26 @@ pub(crate) trait Driver: Send {
     /// A joystick with all the parts of this controller.
     fn joystick(&self) -> Joystick;
 
+    /// Whether there is a controller. A dongle can be without one. A change
+    /// ends `update` early, and is followed by a new `joystick`.
+    fn is_connected(&self) -> bool {
+        true
+    }
+
+    /// Does what has to be done from time to time.
+    fn maintain(&mut self, _device: &dyn HidDevice, _now: Duration) {}
+
     /// Reads all waiting reports. An error means that the controller is gone.
     fn update(&mut self, device: &dyn HidDevice, joystick: &mut Joystick) -> io::Result<()>;
+
+    /// Called when the first sensor is turned on or the last one off.
+    fn set_sensors_enabled(
+        &mut self,
+        _device: &dyn HidDevice,
+        _is_enabled: bool,
+    ) -> io::Result<()> {
+        Ok(())
+    }
 
     fn can_rumble(&self) -> bool {
         false
@@ -29,6 +49,11 @@ pub(crate) trait Driver: Send {
     /// The report that sets the motors, if there are any.
     fn rumble(&mut self, _low: u16, _high: u16) -> Option<Vec<u8>> {
         None
+    }
+
+    /// After what time the controller has to be told again to rumble.
+    fn rumble_resend(&self) -> Duration {
+        Duration::from_millis(2000)
     }
 
     /// The report that sets the motors in the triggers, if there are any.
@@ -45,6 +70,7 @@ pub(crate) struct Start {
     pub serial: Option<String>,
 }
 
+type IsSupportedFn = fn(&HidInfo) -> bool;
 pub(crate) type StartFn = fn(&HidInfo, &dyn HidDevice) -> Start;
 
 /// The driver for a controller, if one of them knows it.
@@ -54,7 +80,14 @@ pub(crate) fn find(info: &HidInfo) -> Option<StartFn> {
         Source::XInput(_) => return Some(xinput::start),
         Source::DirectInput => return Some(generic::start),
     }
-    eightbitdo::is_supported(info).then_some(eightbitdo::start as StartFn)
+    let drivers: [(IsSupportedFn, StartFn); 2] = [
+        (eightbitdo::is_supported, eightbitdo::start),
+        (steam_triton::is_supported, steam_triton::start),
+    ];
+    let mut drivers = drivers.into_iter();
+    drivers
+        .find(|(is_supported, _)| is_supported(info))
+        .map(|(_, start)| start)
 }
 
 /// `HIDAPI_RemapVal`.

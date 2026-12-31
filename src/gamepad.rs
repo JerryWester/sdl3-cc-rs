@@ -14,8 +14,6 @@ use crate::rumble::Rumbler;
 use crate::types::{Axis, Battery, Button, ButtonLabel, FaceStyle, GamepadKind, Sensor};
 use crate::{Error, Event, EventKind, Guid, models, names};
 
-/// Some controllers stop when they aren't told again.
-const RUMBLE_RESEND: Duration = Duration::from_millis(2000);
 const MAX_RUMBLE: Duration = Duration::from_millis(0xffff);
 
 /// How long Guide stays pressed at least. Some controllers send press and
@@ -332,13 +330,22 @@ impl Gamepad {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] if the controller lacks it.
+    /// [`Error::Unsupported`] if the controller lacks it, or [`Error::Io`] if
+    /// it doesn't answer.
     pub fn set_sensor_enabled(&mut self, sensor: Sensor, is_enabled: bool) -> Result<(), Error> {
-        if self.joystick.enable_sensor(sensor, is_enabled) {
-            Ok(())
-        } else {
-            Err(Error::Unsupported)
+        let was_enabled = self.sensor(sensor).is_some();
+        let had_enabled = self.joystick.has_enabled_sensor();
+        if !self.joystick.enable_sensor(sensor, is_enabled) {
+            return Err(Error::Unsupported);
         }
+        let has_enabled = self.joystick.has_enabled_sensor();
+        if has_enabled != had_enabled
+            && let Err(err) = self.driver.set_sensors_enabled(&*self.device, has_enabled)
+        {
+            self.joystick.enable_sensor(sensor, was_enabled);
+            return Err(err.into());
+        }
+        Ok(())
     }
 
     /// The last value of a sensor, `None` if it is off or there is none. See
@@ -434,7 +441,8 @@ impl Gamepad {
         }
         if strengths != self.rumble_state(motors).strengths {
             self.send_rumble(motors, strengths)?;
-            self.rumble_state(motors).resend_at = Some(now + RUMBLE_RESEND);
+            let resend_at = now + self.driver.rumble_resend();
+            self.rumble_state(motors).resend_at = Some(resend_at);
         }
         let state = self.rumble_state(motors);
         state.strengths = strengths;
@@ -448,12 +456,13 @@ impl Gamepad {
     }
 
     fn update_rumble(&mut self, motors: Motors, now: Duration) {
+        let resend_at = now + self.driver.rumble_resend();
         let state = self.rumble_state(motors);
         let strengths = state.strengths;
         let result = if state.ends_at.is_some_and(|time| now >= time) {
             self.start_rumble(motors, (0, 0), None, now)
         } else if state.resend_at.is_some_and(|time| now >= time) {
-            state.resend_at = Some(now + RUMBLE_RESEND);
+            state.resend_at = Some(resend_at);
             self.send_rumble(motors, strengths)
         } else {
             return;
@@ -477,6 +486,7 @@ impl Gamepad {
 
     /// Reads the controller. An error means that it is gone.
     pub(crate) fn update(&mut self, now: Duration, events: &mut Events) -> io::Result<()> {
+        self.driver.maintain(&*self.device, now);
         let result = self.driver.update(&*self.device, &mut self.joystick);
         self.handle_changes(now, events);
         result?;
@@ -486,6 +496,30 @@ impl Gamepad {
         self.update_rumble(Motors::Main, now);
         self.update_rumble(Motors::Triggers, now);
         Ok(())
+    }
+
+    /// Whether there is a controller, and not only its dongle.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.driver.is_connected()
+    }
+
+    /// Reads a dongle that has no controller.
+    pub(crate) fn wait(&mut self) -> io::Result<()> {
+        self.driver.update(&*self.device, &mut self.joystick)
+    }
+
+    /// Starts anew, for another controller at the same dongle.
+    pub(crate) fn renew(&mut self, id: GamepadId, mappings: &MappingDb, accepts_input: bool) {
+        self.id = id;
+        self.joystick = self.driver.joystick();
+        self.joystick.accepts_input = accepts_input;
+        self.mapping = mappings.get(self.guid);
+        self.last_axis_bindings.fill(None);
+        self.last_hats.fill(0);
+        self.is_guide_release_late = false;
+        self.main_rumble = Default::default();
+        self.trigger_rumble = Default::default();
+        self.set_trigger_rest();
     }
 
     /// Lets go of everything, for a controller that is gone.

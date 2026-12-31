@@ -478,3 +478,67 @@ fn unknown_controllers_can_get_a_mapping() {
     assert!(gamepad.is_pressed(Button::South));
     assert_eq!(gamepad.name(), "My pad");
 }
+
+#[test]
+fn a_dongle_comes_without_a_controller() {
+    let (system, device) = (
+        Arc::new(FakeSystem::default()),
+        Arc::new(FakeDevice::default()),
+    );
+    let dongle = HidInfo {
+        path: "dongle".to_owned(),
+        vendor_id: VENDOR_VALVE,
+        product_id: STEAM_PROTEUS_DONGLE,
+        interface: Some(2),
+        ..Default::default()
+    };
+    system.plug(dongle, &device);
+    let mut gamepads = Gamepads::with_backend(Box::new(system.clone()));
+    let state = |buttons: u32| {
+        let mut report = vec![0; 46];
+        report[0] = 0x42;
+        report[2..6].copy_from_slice(&buttons.to_le_bytes());
+        report
+    };
+    assert_eq!(events(&mut gamepads), []);
+    assert_eq!(gamepads.iter().count(), 0);
+
+    device.push(&[0x79, 2]);
+    device.push(&state(1));
+    gamepads.update_at(ms(1));
+    assert_eq!(events(&mut gamepads), [EventKind::Added]);
+    gamepads.update_at(ms(2));
+    assert_eq!(events(&mut gamepads), [button(Button::South, true)]);
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    assert_eq!(gamepad.name(), "Steam Controller");
+    assert_eq!(gamepad.kind(), GamepadKind::Steam);
+    let first = gamepad.id();
+    // It is told to be no mouse, at once and then every 3 seconds.
+    assert_eq!(device.features_sent.lock().unwrap().len(), 1);
+    gamepad.set_sensor_enabled(Sensor::Gyroscope, true).unwrap();
+    gamepad
+        .set_sensor_enabled(Sensor::Accelerometer, true)
+        .unwrap();
+    gamepads.update_at(ms(3002));
+    let sent = device.features_sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0][..7], [1, 0x87, 3, 9, 0, 0, 0]);
+    assert_eq!(sent[2][..9], [1, 0x87, 6, 9, 0, 0, 48, 0x18, 0]);
+
+    // Turned off, then on again with something pressed from before.
+    device.push(&[0x79, 1]);
+    gamepads.update_at(ms(3003));
+    let expected = [button(Button::South, false), EventKind::Removed];
+    assert_eq!(events(&mut gamepads), expected);
+    assert!(gamepads.get(first).is_none());
+    device.push(&state(0));
+    gamepads.update_at(ms(3004));
+    assert_eq!(events(&mut gamepads), [EventKind::Added]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_ne!(gamepad.id(), first);
+    assert_eq!(gamepad.sensor(Sensor::Gyroscope), None);
+
+    system.unplug("dongle");
+    gamepads.update_at(ms(3005));
+    assert_eq!(events(&mut gamepads), [EventKind::Removed]);
+}

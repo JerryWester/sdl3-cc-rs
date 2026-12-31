@@ -237,6 +237,7 @@ struct Writer {
 }
 
 struct WindowsDevice {
+    feature_report_length: usize,
     reader: Mutex<Reader>,
     writer: Mutex<Writer>,
     file: Handle,
@@ -255,6 +256,7 @@ impl WindowsDevice {
         }
         let caps = capabilities(&file)?;
         Ok(Self {
+            feature_report_length: caps.FeatureReportByteLength.into(),
             reader: Mutex::new(Reader {
                 operation: Operation::new()?,
                 buffer: Buffer::new(caps.InputReportByteLength.into()),
@@ -401,6 +403,17 @@ impl HidDevice for WindowsDevice {
             read
         };
         Ok(read.min(data.len()))
+    }
+
+    fn send_feature_report(&self, data: &[u8]) -> io::Result<()> {
+        // Windows wants as many bytes as the longest report has.
+        let mut data = data.to_vec();
+        data.resize(data.len().max(self.feature_report_length), 0);
+        // SAFETY: The handle and the pointer are valid.
+        if !unsafe { HidD_SetFeature(self.file.0, data.as_ptr().cast(), data.len() as u32) } {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
@@ -664,13 +677,14 @@ fn describe(path: String) -> Option<HidInfo> {
     }
     let (usage_page, usage) =
         capabilities(&file).map_or((0, 0), |caps| (caps.UsagePage, caps.Usage));
-    if !is_controller_usage(usage_page, usage) {
+    if !is_controller_usage(vendor_id, usage_page, usage) {
         log::trace!("skipped {path}, it has the usage {usage_page:#x}/{usage:#x}");
         return None;
     }
 
     let parent = parent_of(&wide_path);
     let (bus, is_low_energy) = parent.map_or((Bus::Unknown, false), bus_of);
+    let interface = interface_of(&path);
     let mut info = HidInfo {
         path,
         vendor_id,
@@ -680,6 +694,7 @@ fn describe(path: String) -> Option<HidInfo> {
         manufacturer: hid_string(&file, bus, HidD_GetManufacturerString),
         product: hid_string(&file, bus, HidD_GetProductString),
         bus,
+        interface,
         source: Source::Hid,
     };
     match parent {
@@ -688,6 +703,13 @@ fn describe(path: String) -> Option<HidInfo> {
         _ => {}
     }
     Some(info)
+}
+
+/// The number behind `MI_` in a path such as `\\\\?\\HID#VID_28DE&PID_1304&MI_02#…`.
+fn interface_of(path: &str) -> Option<u8> {
+    let path = path.to_ascii_uppercase();
+    let (_, rest) = path.split_once("&MI_")?;
+    u8::from_str_radix(rest.get(..2)?, 16).ok()
 }
 
 fn capabilities(file: &Handle) -> io::Result<HIDP_CAPS> {
@@ -896,6 +918,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sdl3-cc-rs-{}", std::process::id()));
         std::fs::write(&path, [0, 1, 2, 3]).unwrap();
         let device = WindowsDevice {
+            feature_report_length: 0,
             file: open_file(
                 &to_wide(path.to_str().unwrap()),
                 GENERIC_READ | GENERIC_WRITE,
@@ -942,5 +965,13 @@ mod tests {
             Some("ABC123")
         );
         assert_eq!(serial_from_instance(r"USB\VID_1&PID_2\6&1a&0&2"), None);
+    }
+
+    #[test]
+    fn interfaces_are_in_the_path() {
+        let path = r"\\?\hid#vid_28de&pid_1304&mi_02#7&1a2b3c&0&0000#{4d1e55b2}";
+        assert_eq!(interface_of(path), Some(2));
+        assert_eq!(interface_of(r"\\?\hid#vid_28de&pid_1302#7&1a2b3c"), None);
+        assert_eq!(interface_of("&mi_"), None);
     }
 }

@@ -1,13 +1,19 @@
 //! Checks all parts of a controller: `cargo run --example tester`.
 //!
 //! It shows what is pressed, shakes the controller with the triggers, and ends
-//! with a report when Back and Start (minus and plus) are held together.
+//! with a report when Back and Start (minus and plus) are held together. All it
+//! says is in `controller-report.txt` too.
 
+use std::fs::File;
 use std::io::Write;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use sdl3_cc_rs::{Axis, Button, Error, EventKind, Gamepad, GamepadId, Gamepads, Sensor};
+
+const REPORT_FILE: &str = "controller-report.txt";
+static REPORT: Mutex<Option<File>> = Mutex::new(None);
 
 /// Prints the crate's messages, which tell why a controller is not found.
 struct Logger;
@@ -44,12 +50,30 @@ impl Seen {
     }
 }
 
-/// Prints a line above the one that shows the state.
+/// Prints a line above the one that shows the state, and into the file.
 fn print_line(line: &str) {
     println!("\r{line:<100}");
+    let mut file = REPORT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(file) = &mut *file {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
-fn main() -> Result<(), Error> {
+fn main() {
+    match File::create(REPORT_FILE) {
+        Ok(file) => *REPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some(file),
+        Err(err) => println!("There will be no {REPORT_FILE}: {err}"),
+    }
+    print_line(concat!("sdl3-cc-rs tester ", env!("CARGO_PKG_VERSION")));
+    if let Err(err) = run() {
+        print_line(&format!("The test has failed: {err}"));
+    }
+    // Without this, a window that was opened for the tester closes at once.
+    println!("\nPress Enter to close this. The report is in {REPORT_FILE}.");
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+fn run() -> Result<(), Error> {
     if log::set_logger(&Logger).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);
     }
@@ -58,6 +82,7 @@ fn main() -> Result<(), Error> {
         println!("No controller found yet. Connect one now.");
         println!("8BitDo controllers have more buttons and sensors in DInput mode than in");
         println!("Xbox mode: hold B and Home to turn on an Ultimate 2 that way.");
+        println!("For a Steam Controller, close Steam first.");
     }
 
     let mut seen: Option<Seen> = None;
@@ -74,8 +99,10 @@ fn main() -> Result<(), Error> {
                     let has_mapping = gamepad.has_mapping();
                     if seen.is_none() {
                         for sensor in [Sensor::Gyroscope, Sensor::Accelerometer] {
-                            if gamepad.has_sensor(sensor) {
-                                gamepad.set_sensor_enabled(sensor, true)?;
+                            if gamepad.has_sensor(sensor)
+                                && let Err(err) = gamepad.set_sensor_enabled(sensor, true)
+                            {
+                                print_line(&format!("No {sensor:?}: {err}"));
                             }
                         }
                         println!(
@@ -154,21 +181,21 @@ fn describe(gamepad: &Gamepad) {
         gamepad.id(),
         gamepad.name()
     ));
-    println!(
+    print_line(&format!(
         "  vendor {:04x}, product {:04x}, version {:04x}, {:?}",
         gamepad.vendor_id(),
         gamepad.product_id(),
         gamepad.product_version(),
         gamepad.bus()
-    );
-    println!("  mapping {}", gamepad.mapping());
-    println!(
+    ));
+    print_line(&format!("  mapping {}", gamepad.mapping()));
+    print_line(&format!(
         "  rumble: {}, trigger rumble: {}, gyroscope: {}, accelerometer: {}",
         yes_no(gamepad.can_rumble()),
         yes_no(gamepad.can_rumble_triggers()),
         yes_no(gamepad.has_sensor(Sensor::Gyroscope)),
         yes_no(gamepad.has_sensor(Sensor::Accelerometer)),
-    );
+    ));
 }
 
 fn yes_no(value: bool) -> &'static str {
@@ -199,15 +226,15 @@ fn show_state(gamepad: &Gamepad) {
 fn report(gamepad: &Gamepad, seen: &Seen) {
     print_line("\n===== Report =====");
     describe(gamepad);
-    println!("  battery: {:?}", gamepad.battery());
+    print_line(&format!("  battery: {:?}", gamepad.battery()));
     let missing: Vec<_> = Button::ALL
         .iter()
         .filter(|&&button| gamepad.has_button(button) && !seen.buttons.contains(&button))
         .collect();
-    println!("  buttons that worked: {:?}", seen.buttons);
-    println!("  buttons not seen: {missing:?}");
+    print_line(&format!("  buttons that worked: {:?}", seen.buttons));
+    print_line(&format!("  buttons not seen: {missing:?}"));
     for (axis, min, max) in &seen.axes {
-        println!("  {axis:?}: {min} to {max}");
+        print_line(&format!("  {axis:?}: {min} to {max}"));
     }
-    println!("  sensor events: {}", seen.sensor_events);
+    print_line(&format!("  sensor events: {}", seen.sensor_events));
 }

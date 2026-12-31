@@ -21,6 +21,7 @@ is not the original, and SDL's authors have nothing to do with it.
 | --- | --- |
 | 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth |
 | Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
+| Steam Controller of 2026 | No |
 | Other controllers (DirectInput) | No |
 | 8BitDo Ultimate 2C, Ultimate 3, Pro 2, Pro 3, SF30 Pro, SN30 Pro | No |
 
@@ -36,6 +37,10 @@ controller's firmware 1.03 or newer.
 **Xbox controllers** are limited by XInput: at most four at a time, no rumble in
 the triggers, and no Share button or paddles. SDL has the same limits unless it
 is told to use another way.
+
+A **Steam Controller** of 2026 works with a cable, over Bluetooth and through its
+dongle. Its touchpads are only buttons so far. Close Steam to use it, or start
+the program from Steam.
 
 **Other controllers** are read with DirectInput, which has no motion sensors and
 no battery. SDL's 310 mappings tell what their buttons are. A controller that
@@ -71,7 +76,7 @@ cargo run --example tester
 ```
 
 It shows what is pressed and rumbles with the triggers. Hold Back and Start
-(`-` and `+`) to end it with a report.
+(`-` and `+`) to end it with a report, which is in `controller-report.txt` too.
 
 ## How it differs from SDL
 

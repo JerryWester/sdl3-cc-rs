@@ -204,7 +204,7 @@ impl Mapping {
         } else {
             "a:b0,b:b1,x:b2,y:b3,"
         };
-        let paddles = match id {
+        let others = match id {
             (VENDOR_8BITDO, PRO_2 | PRO_2_BT) => "paddle1:b14,paddle2:b13,",
             (VENDOR_8BITDO, PRO_3 | ULTIMATE_2_BT | ULTIMATE_2_WIRELESS) => {
                 "paddle1:b12,paddle2:b11,paddle3:b14,paddle4:b13,"
@@ -213,13 +213,23 @@ impl Mapping {
                 VENDOR_8BITDO,
                 ULTIMATE_2C_WIRED | ULTIMATE_2C_WIRELESS | ULTIMATE_2C_WIRELESS_2_4G,
             ) => "paddle1:b12,paddle2:b11,",
+            (
+                VENDOR_VALVE,
+                STEAM_CONTROLLER_2
+                | STEAM_CONTROLLER_2_BT
+                | STEAM_PROTEUS_DONGLE
+                | STEAM_NEREID_DONGLE,
+            ) => {
+                "misc1:b11,paddle1:b12,paddle2:b13,paddle3:b14,paddle4:b15,touchpad:b17,\
+                 misc2:b16,misc3:b19,misc4:b18,misc5:b21,misc6:b20,"
+            }
             _ => "",
         };
         let fields = format!(
             "{faces}back:b4,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b5,\
              leftshoulder:b9,leftstick:b7,lefttrigger:a4,leftx:a0,lefty:a1,\
              rightshoulder:b10,rightstick:b8,righttrigger:a5,rightx:a2,righty:a3,start:b6,\
-             {paddles}"
+             {others}"
         );
         Self::new("*", &fields, guid)
     }
