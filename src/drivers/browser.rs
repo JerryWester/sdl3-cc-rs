@@ -259,6 +259,7 @@ impl Layout {
 
 struct Browser {
     layout: Layout,
+    guesses_mapping: bool,
     abilities: u8,
     /// Of the low and high motor and those in the left and right trigger.
     strengths: [u16; 4],
@@ -282,8 +283,12 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
             return None;
         }
     };
+    let known = (kind == OS_WINDOWS)
+        .then(|| raw_mapping((info.vendor_id, info.product_id), is_firefox))
+        .flatten();
     Some(Start {
         driver: Box::new(Browser {
+            guesses_mapping: kind & IS_STANDARD == 0 && known.is_none(),
             layout: Layout::new(kind, buttons.len(), axes.len()),
             abilities: abilities[1],
             strengths: [0; 4],
@@ -294,10 +299,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         ids: None,
         guid_type: kind,
         guid_version: None,
-        mapping: (kind == OS_WINDOWS)
-            .then(|| raw_mapping((info.vendor_id, info.product_id), is_firefox))
-            .flatten()
-            .or(Some(MAPPING.to_owned())),
+        mapping: known.or(Some(MAPPING.to_owned())),
     })
 }
 
@@ -346,6 +348,10 @@ impl Driver for Browser {
         } else {
             Joystick::new_generic(layout.axes, buttons, layout.has_hat_axis.into())
         }
+    }
+
+    fn guesses_mapping(&self) -> bool {
+        self.guesses_mapping
     }
 
     /// `EMSCRIPTEN_JoystickUpdate`. There is only one report, which is new

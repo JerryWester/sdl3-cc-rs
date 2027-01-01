@@ -53,6 +53,7 @@ mod mapping;
 mod models;
 mod names;
 mod rumble;
+mod setup;
 mod types;
 
 use gamepad::Events;
@@ -64,6 +65,7 @@ pub use gamepad::{Gamepad, GamepadId};
 pub use guid::Guid;
 pub use hid::Bus;
 pub use joystick::{Joystick, hat};
+pub use setup::{MappingSetup, SetupAnswer, SetupPart};
 pub use types::{Axis, Battery, Button, ButtonLabel, Finger, GamepadKind, PowerState, Sensor};
 
 /// This system's name in SDL's mappings.
@@ -492,8 +494,8 @@ impl Gamepads {
     /// `gamecontrollerdb.txt` and returns how many. Bad lines are skipped.
     ///
     /// Most known controllers have mappings already. See
-    /// [`Gamepad::has_mapping`] for those that don't, and use
-    /// [`Gamepad::mapping`] for a line to start from.
+    /// [`Gamepad::has_mapping`] for those that don't, and [`MappingSetup`] for
+    /// making one with the player.
     pub fn add_mappings(&mut self, text: &str) -> usize {
         let count = self.mappings.add_all(text, PLATFORM);
         self.remap();

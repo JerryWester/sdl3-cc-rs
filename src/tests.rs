@@ -1312,3 +1312,71 @@ fn firefox_has_only_buttons_for_an_ultimate_2s_triggers() {
     assert_eq!(gamepad.axis(Axis::RightTrigger), 32767);
     assert_eq!(gamepad.axis(Axis::RightY), 32767);
 }
+
+#[test]
+fn a_guessed_mapping_can_be_replaced_by_the_players() {
+    let id = "8BitDo Ultimate 2 Wireless Controller (Vendor: 2dc8 Product: 6012)";
+    let parts = ([(false, 0.0); 18], [0.0; 10]);
+    let (_, gamepads) = browser_pad(id, false, &browser::encode(&parts.0, &parts.1));
+    assert!(!gamepads.iter().next().unwrap().is_mapping_a_guess());
+    let (_, gamepads) = browser_pad("Pad", true, &browser::encode(&parts.0, &parts.1));
+    assert!(!gamepads.iter().next().unwrap().is_mapping_a_guess());
+
+    let name = "Pad (Vendor: 1234 Product: 5678)";
+    let (device, mut gamepads) = browser_pad(name, false, &browser::encode(&parts.0, &parts.1));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert!(gamepad.is_mapping_a_guess());
+    let id = gamepad.id();
+    let wanted = [
+        SetupPart::Button(Button::South),
+        SetupPart::Axis(Axis::RightY),
+        SetupPart::Axis(Axis::LeftTrigger),
+    ];
+    let mut setup = MappingSetup::with_parts(gamepad, &wanted);
+    let mut now = 0;
+    let mut show = |gamepads: &mut Gamepads, setup: &mut MappingSetup, buttons: &[usize], axis| {
+        let (mut all, mut axes) = parts;
+        axes[6] = -1.0;
+        for &button in buttons {
+            all[button] = (true, 1.0);
+        }
+        if let Some((axis, value)) = axis {
+            axes[axis] = value;
+        }
+        let mut answer = None;
+        for _ in 0..40 {
+            now += 10;
+            device.push(&browser::encode(&all, &axes));
+            gamepads.update_at(ms(now));
+            let gamepad = gamepads.get(id).unwrap();
+            answer = setup.update_at(gamepad.joystick(), ms(now)).or(answer);
+        }
+        answer
+    };
+    show(&mut gamepads, &mut setup, &[], None);
+    for (part, (buttons, axis)) in wanted.into_iter().zip([
+        (&[7][..], None),
+        (&[], Some((5, -1.0))),
+        (&[3], Some((6, 1.0))),
+    ]) {
+        assert_eq!(setup.part(), Some(part));
+        assert_eq!(show(&mut gamepads, &mut setup, buttons, axis), None);
+        let answer = show(&mut gamepads, &mut setup, &[], None);
+        assert_eq!(answer, Some(SetupAnswer::Accepted(part)));
+    }
+    assert_eq!(setup.part(), None);
+    let mapping = setup.mapping();
+    assert!(
+        mapping.contains(",a:b7,righty:a5,lefttrigger:a6,platform:"),
+        "{mapping}"
+    );
+    events(&mut gamepads);
+    assert!(gamepads.add_mapping(&mapping).unwrap());
+    assert_eq!(events(&mut gamepads), [EventKind::Remapped]);
+    show(&mut gamepads, &mut setup, &[7], Some((6, 1.0)));
+    let gamepad = gamepads.get(id).unwrap();
+    assert!(!gamepad.is_mapping_a_guess());
+    assert_eq!(pressed(&gamepads), [Button::South]);
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 32767);
+    assert!(!gamepad.has_button(Button::East));
+}

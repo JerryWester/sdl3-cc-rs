@@ -15,12 +15,24 @@ python3 examples/web.py
 <style>
   body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #setup { border: 2px solid; padding: 0 1rem 1rem; }
+  #prompt { font-size: 1.25rem; min-height: 6rem; }
   #state { min-height: 5rem; font-weight: bold; }
 </style>
 <h1>Controller test</h1>
 <p>Press any button on the controller. Then press every button, move both sticks, and pull the
 triggers, which rumble. Copy the text below as the report.</p>
+<p>If the names are wrong, set the controller up. This browser remembers the result.</p>
 <button id="copy">Copy the report</button>
+<button id="start">Set up the controller</button>
+<button id="forget">Forget all setups</button>
+<div id="setup" hidden>
+  <pre id="prompt"></pre>
+  <button id="skip">It has none, skip</button>
+  <button id="back">Back</button>
+  <button id="finish">Finish now</button>
+  <button id="cancel">Cancel</button>
+</div>
 <pre id="state"></pre>
 <pre id="log"></pre>
 <!-- PROGRAM -->
@@ -34,8 +46,41 @@ triggers, which rumble. Copy the text below as the report.</p>
   const bytes = Uint8Array.from(atob(PROGRAM), (char) => char.charCodeAt(0));
   wasm_bindgen({ module_or_path: bytes }).then(() => {
     const tester = new wasm_bindgen.Tester();
+    const on = (id, action) => document.getElementById(id).addEventListener("click", action);
+    // A page that is a file may not store anything in some browsers.
+    const load = () => {
+      try { return JSON.parse(localStorage.getItem("mappings")) ?? {}; } catch { return {}; }
+    };
+    const save = (mappings) => {
+      try { localStorage.setItem("mappings", JSON.stringify(mappings)); } catch (error) {
+        print(`The setup could not be saved: ${error}\n`);
+      }
+    };
+    for (const mapping of Object.values(load())) {
+      try { tester.add_mapping(mapping); } catch (error) { print(`${error}\n`); }
+    }
+    const finish = () => {
+      const mapping = tester.finish_setup();
+      if (mapping) {
+        // By the GUID, which is what the mapping is for.
+        save({ ...load(), [mapping.split(",")[0]]: mapping });
+        print(`The setup's result: ${mapping}\n`);
+      }
+    };
+    on("start", () => {
+      if (!tester.start_setup()) print("Press a button on the controller first.\n");
+    });
+    on("skip", () => tester.skip());
+    on("back", () => tester.back());
+    on("finish", finish);
+    on("cancel", () => tester.cancel_setup());
+    on("forget", () => { save({}); location.reload(); });
     const update = () => {
       print(tester.update());
+      if (tester.is_setup_done()) finish();
+      const prompt = tester.prompt();
+      document.getElementById("setup").hidden = prompt === undefined;
+      document.getElementById("prompt").textContent = prompt ?? "";
       document.getElementById("state").textContent = tester.state();
       requestAnimationFrame(update);
     };

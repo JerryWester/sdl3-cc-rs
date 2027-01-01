@@ -6,13 +6,20 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use sdl3_cc_rs::{Axis, Button, EventKind, Gamepads};
+use sdl3_cc_rs::{
+    Axis, Button, EventKind, GamepadId, Gamepads, MappingSetup, SetupAnswer, SetupPart,
+};
 use wasm_bindgen::prelude::*;
 
 /// What the page has.
 #[wasm_bindgen]
 pub struct Tester {
     gamepads: Gamepads,
+    /// The controller that was used last.
+    last: Option<GamepadId>,
+    setup: Option<MappingSetup>,
+    /// What is wrong with the last input of the setup.
+    note: String,
 }
 
 #[wasm_bindgen]
@@ -23,7 +30,12 @@ impl Tester {
         let mut gamepads = Gamepads::new()?;
         // For controllers whose mapping is wrong.
         gamepads.set_raw_events(true);
-        Ok(Self { gamepads })
+        Ok(Self {
+            gamepads,
+            last: None,
+            setup: None,
+            note: String::new(),
+        })
     }
 
     /// Reads the controllers, and shakes those whose triggers are pulled.
@@ -33,6 +45,12 @@ impl Tester {
         let mut lines = String::new();
         while let Some(event) = self.gamepads.next_event() {
             let id = event.gamepad;
+            if matches!(
+                event.kind,
+                EventKind::Added | EventKind::RawButton { pressed: true, .. }
+            ) {
+                self.last = Some(id);
+            }
             let _ = match event.kind {
                 EventKind::Button { button, pressed } => {
                     let action = if pressed { "pressed" } else { "released" };
@@ -42,7 +60,7 @@ impl Tester {
                     Some(gamepad) => writeln!(
                         lines,
                         "{id}: found {}, {:?}, {:04x}:{:04x}, rumble: {}, in the triggers: {}\n\
-                         {id}: {}",
+                         {id}: {}{}",
                         gamepad.name(),
                         gamepad.kind(),
                         gamepad.vendor_id(),
@@ -50,6 +68,11 @@ impl Tester {
                         gamepad.can_rumble(),
                         gamepad.can_rumble_triggers(),
                         gamepad.mapping(),
+                        if gamepad.is_mapping_a_guess() {
+                            "\nThis mapping is a guess."
+                        } else {
+                            ""
+                        },
                     ),
                     None => Ok(()),
                 },
@@ -63,6 +86,7 @@ impl Tester {
                 other => writeln!(lines, "{id}: {other:?}"),
             };
         }
+        self.update_setup();
         for gamepad in self.gamepads.iter_mut() {
             let [low, high] = [Axis::LeftTrigger, Axis::RightTrigger]
                 .map(|axis| u16::try_from(gamepad.axis(axis)).unwrap_or(0) * 2);
@@ -70,6 +94,101 @@ impl Tester {
             let _ = gamepad.rumble(low, high, Duration::from_secs(1));
         }
         lines
+    }
+
+    fn update_setup(&mut self) {
+        let Some(setup) = &mut self.setup else {
+            return;
+        };
+        let Some(gamepad) = self.gamepads.get(setup.gamepad()) else {
+            self.setup = None;
+            return;
+        };
+        self.note = match setup.update(gamepad) {
+            None => return,
+            Some(SetupAnswer::Accepted(_)) => String::new(),
+            Some(SetupAnswer::AlreadyUsed(SetupPart::Button(part))) => {
+                format!("That was {part:?} already. Skip this one if it isn't there.")
+            }
+            Some(SetupAnswer::AlreadyUsed(SetupPart::Axis(part))) => {
+                format!("That was {part:?} already. Skip this one if it isn't there.")
+            }
+            Some(SetupAnswer::NotAStick) => "That was no stick.".to_owned(),
+        };
+    }
+
+    /// Begins to ask for the parts of the controller that was used last. Returns
+    /// whether there is one.
+    pub fn start_setup(&mut self) -> bool {
+        self.note.clear();
+        let gamepad = self.last.and_then(|id| self.gamepads.get(id));
+        let gamepad = gamepad.or(self.gamepads.iter().next());
+        self.setup = gamepad.map(MappingSetup::new);
+        self.setup.is_some()
+    }
+
+    /// What the player should do now. Nothing if no setup is running.
+    pub fn prompt(&self) -> Option<String> {
+        let setup = self.setup.as_ref()?;
+        let gamepad = self.gamepads.get(setup.gamepad())?;
+        let (done, count) = setup.progress();
+        let Some(part) = setup.part() else {
+            return Some("That was all.".to_owned());
+        };
+        let (name, number) = (gamepad.name(), done + 1);
+        let release = if setup.is_waiting_for_release() {
+            "Now let go of everything."
+        } else {
+            self.note.as_str()
+        };
+        Some(format!(
+            "{name}, {number} of {count}\n{}.\n{release}",
+            part.prompt()
+        ))
+    }
+
+    /// Whether the setup has asked for everything.
+    pub fn is_setup_done(&self) -> bool {
+        self.setup
+            .as_ref()
+            .is_some_and(|setup| setup.part().is_none())
+    }
+
+    /// Goes on without the current part.
+    pub fn skip(&mut self) {
+        self.note.clear();
+        if let Some(setup) = &mut self.setup {
+            setup.skip();
+        }
+    }
+
+    /// Asks for the last part again.
+    pub fn back(&mut self) {
+        self.note.clear();
+        if let Some(setup) = &mut self.setup {
+            setup.back();
+        }
+    }
+
+    /// Ends the setup without a result.
+    pub fn cancel_setup(&mut self) {
+        self.setup = None;
+    }
+
+    /// Ends the setup, uses what it has found out and returns it.
+    pub fn finish_setup(&mut self) -> Result<Option<String>, JsError> {
+        let Some(setup) = self.setup.take() else {
+            return Ok(None);
+        };
+        let mapping = setup.mapping();
+        self.gamepads.add_mapping(&mapping)?;
+        Ok(Some(mapping))
+    }
+
+    /// Uses a mapping from an earlier visit.
+    pub fn add_mapping(&mut self, mapping: &str) -> Result<(), JsError> {
+        self.gamepads.add_mapping(mapping)?;
+        Ok(())
     }
 
     /// What is pressed now, with a line for each controller.

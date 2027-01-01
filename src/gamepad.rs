@@ -309,6 +309,20 @@ impl Gamepad {
         !self.mapping.bindings.is_empty()
     }
 
+    /// Whether the mapping is only SDL's guess, because neither SDL nor the
+    /// browser knows this controller. It is often wrong then, and the program
+    /// should offer a [`MappingSetup`](crate::MappingSetup). This is never so
+    /// outside of browsers, and no longer so with a mapping from
+    /// [`Gamepads::add_mapping`](crate::Gamepads::add_mapping).
+    pub fn is_mapping_a_guess(&self) -> bool {
+        self.mapping.is_fallback && self.driver.guesses_mapping()
+    }
+
+    /// The time since the start, as events have it.
+    pub(crate) fn now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
     /// Whether the controller has this button.
     pub fn has_button(&self, button: Button) -> bool {
         let mut bindings = self.mapping.bindings.iter();
