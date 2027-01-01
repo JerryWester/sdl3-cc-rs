@@ -101,12 +101,13 @@ without a driver of their own can't rumble there, and neither can the SHIELD and
 the Luna. SDL's 150 mappings for macOS tell what the buttons are.
 
 **In browsers** (`wasm32-unknown-unknown` with wasm-bindgen), the browser's Gamepad
-API reads all controllers. It has no motion sensors and no battery, and rumble only where the browser can do it. A controller
-shows up once one of its buttons has been pressed while the page is open. Many
+API reads all controllers. It has no motion sensors and no battery, and rumble only where the
+browser can do it. A controller shows up once one of its buttons has been pressed while the page is open. Many
 controllers are only numbers to the browser, such as an 8BitDo Ultimate 2 outside
 of Xbox mode, whose buttons on the back work then. On Windows, SDL's mappings for
 DirectInput tell what these numbers are. Elsewhere, or for a controller that isn't
-among them, SDL's mapping for browsers can have them wrong.
+among them, SDL's mapping for browsers can have them wrong. Firefox on Windows
+doesn't tell how far the Ultimate 2's triggers are pulled, only whether they are.
 
 Under Steam, controllers that Steam Input takes care of are left to it, as in
 SDL.

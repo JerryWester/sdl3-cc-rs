@@ -1140,11 +1140,18 @@ fn macos_reads_other_controllers() {
 
 /// One that a browser on Windows reads.
 fn browser_pad(id: &str, is_standard: bool, report: &[u8]) -> (Arc<FakeDevice>, Gamepads) {
+    // As Firefox has them.
+    let is_firefox = id.starts_with("2dc8-");
+    let agent = if is_firefox {
+        "Windows Firefox/140.0"
+    } else {
+        "Windows"
+    };
     let device = Arc::new(FakeDevice::default());
     device.set_feature(&[0, 3]);
     device.push(report);
     let system = Arc::new(FakeSystem::default());
-    let info = browser::info("browser:0".to_owned(), id, is_standard, true, "Windows");
+    let info = browser::info("browser:0".to_owned(), id, is_standard, true, agent);
     system.plug(info, &device);
     (device, Gamepads::with_backend(Box::new(system)))
 }
@@ -1216,7 +1223,7 @@ fn browsers_have_others_too() {
     assert_eq!(pressed(&gamepads), [Button::DpadUp]);
 }
 
-/// The numbers that an Ultimate 2 had in Chromium and in Firefox on Windows.
+/// The numbers that an Ultimate 2 had in Chromium on Windows.
 #[test]
 fn browsers_only_number_an_ultimate_2() {
     let mut axes = [0.0; 10];
@@ -1271,4 +1278,37 @@ fn browsers_only_number_an_ultimate_2() {
             assert_eq!(gamepad.axis(other), expected, "{number} {other:?}");
         }
     }
+}
+
+/// Firefox leaves the Ultimate 2's triggers out of the axes.
+#[test]
+fn firefox_has_only_buttons_for_an_ultimate_2s_triggers() {
+    let mut buttons = [(false, 0.0); 18];
+    let mut axes = [0.0; 10];
+    axes[9] = 9.0 / 7.0;
+    let id = "2dc8-6012-8BitDo Ultimate 2 Wireless Controller";
+    let (device, mut gamepads) = browser_pad(id, false, &browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    let guid = gamepad.guid().to_string();
+    assert!(guid.ends_with("c82d00001260000000000005"), "{guid}");
+    for &axis in Axis::ALL {
+        assert_eq!(gamepad.axis(axis), 0, "{axis:?}");
+    }
+    buttons[8] = (true, 1.0);
+    device.push(&browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 0);
+    buttons[8] = (false, 0.0);
+    (buttons[9], buttons[17]) = ((true, 1.0), (true, 1.0));
+    axes[5] = 1.0;
+    device.push(&browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(3));
+    assert_eq!(pressed(&gamepads), [Button::RightPaddle1]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 0);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightY), 32767);
 }

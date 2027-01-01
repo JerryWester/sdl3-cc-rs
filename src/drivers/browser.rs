@@ -34,6 +34,8 @@ pub(crate) const CAN_RUMBLE_TRIGGERS: u8 = 2;
 
 /// Added to the system's number if the browser knows what the parts are.
 const IS_STANDARD: u8 = 0x80;
+/// Added in Firefox, which leaves out some axes. Not in the GUID.
+const IS_FIREFOX: u8 = 0x40;
 const OS_WINDOWS: u8 = 5;
 
 const XBOX_360: u16 = 0x02a1;
@@ -55,9 +57,17 @@ const ULTIMATE_2: &str = "a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.
 
 /// The mapping for a controller that the browser has none for. SDL takes
 /// `MAPPING` then, which fits hardly any of them.
-fn raw_mapping(ids: (u16, u16)) -> Option<String> {
+fn raw_mapping(ids: (u16, u16), is_firefox: bool) -> Option<String> {
     if let (VENDOR_8BITDO, ULTIMATE_2_BT | ULTIMATE_2_WIRELESS) = ids {
-        return Some(ULTIMATE_2.to_owned());
+        // Its triggers are the accelerator and brake of HID's simulation page.
+        // Chrome gives them the first free places. Firefox leaves them out, and
+        // has 0 in those places. So only the triggers' buttons are left there.
+        return Some(if is_firefox {
+            let mapping = ULTIMATE_2.replace("lefttrigger:a3", "lefttrigger:b8");
+            mapping.replace("righttrigger:a4", "righttrigger:b9")
+        } else {
+            ULTIMATE_2.to_owned()
+        });
     }
     // Chrome and Firefox number buttons as DirectInput does. But an axis has
     // the number of its HID usage, counted from X, while DirectInput counts only
@@ -101,7 +111,7 @@ fn system(user_agent: &str) -> u8 {
 
 /// The connection that SDL assumes for a system.
 pub(crate) fn guid_bus(kind: u8) -> u16 {
-    match kind & !IS_STANDARD {
+    match kind & !(IS_STANDARD | IS_FIREFOX) {
         0 => 0,
         // Android and iPhones.
         1 | 3 => 5,
@@ -156,12 +166,19 @@ pub(crate) fn info(
         };
         ids = (VENDOR_MICROSOFT, product_id);
     }
+    let mut kind = system;
+    if is_standard {
+        kind |= IS_STANDARD;
+    }
+    if user_agent.contains("Firefox") {
+        kind |= IS_FIREFOX;
+    }
     HidInfo {
         path,
         vendor_id: ids.0,
         product_id: ids.1,
         product: name.to_owned(),
-        source: Source::Browser(system | if is_standard { IS_STANDARD } else { 0 }),
+        source: Source::Browser(kind),
         ..Default::default()
     }
 }
@@ -251,6 +268,8 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
     let Source::Browser(kind) = info.source else {
         return None;
     };
+    let is_firefox = kind & IS_FIREFOX != 0;
+    let kind = kind & !IS_FIREFOX;
     let mut abilities = [FEATURE_ABILITIES, 0];
     let mut report = [0; MAX_REPORT_LENGTH];
     let result = device
@@ -276,7 +295,7 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         guid_type: kind,
         guid_version: None,
         mapping: (kind == OS_WINDOWS)
-            .then(|| raw_mapping((info.vendor_id, info.product_id)))
+            .then(|| raw_mapping((info.vendor_id, info.product_id), is_firefox))
             .flatten()
             .or(Some(MAPPING.to_owned())),
     })
@@ -421,7 +440,7 @@ mod tests {
     #[test]
     fn axes_have_the_numbers_of_their_usages() {
         let has = |ids, wanted: &str| {
-            let mapping = raw_mapping(ids).unwrap();
+            let mapping = raw_mapping(ids, false).unwrap();
             let is_there = |field: &str| mapping.split(',').any(|other| other == field);
             assert!(wanted.split(',').all(is_there), "{mapping}");
         };
@@ -438,7 +457,7 @@ mod tests {
             (0x046d, 0xc216),
             "leftx:a0,lefty:a1,rightx:a2,righty:a5,a:b1",
         );
-        assert_eq!(raw_mapping((1, 1)), None);
+        assert_eq!(raw_mapping((1, 1), false), None);
         assert_eq!(axis("-lefty:-a12~"), Some(("-lefty:-a", "12")));
         assert_eq!(axis("a:b1"), None);
     }
