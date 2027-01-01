@@ -150,6 +150,8 @@ pub(crate) struct Mapping {
     /// The family, if the mapping has one.
     pub kind: Option<GamepadKind>,
     pub face_style: Option<FaceStyle>,
+    /// Whether it comes from the driver because there was no other.
+    pub is_fallback: bool,
 }
 
 impl Mapping {
@@ -185,6 +187,7 @@ impl Mapping {
             bindings,
             kind: field(fields, "type").and_then(GamepadKind::from_name),
             face_style,
+            is_fallback: false,
         }
     }
 
@@ -616,7 +619,10 @@ impl MappingDb {
                 None => Mapping::new("*", XINPUT, guid),
             },
             None if guid.is_hid() => Mapping::for_hid(guid, kind),
-            None => Mapping::new("*", fallback.unwrap_or_default(), guid),
+            None => Mapping {
+                is_fallback: true,
+                ..Mapping::new("*", fallback.unwrap_or_default(), guid)
+            },
         }
     }
 }

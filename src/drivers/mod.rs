@@ -43,6 +43,11 @@ pub(crate) trait Driver: Send {
         true
     }
 
+    /// Whether the mapping from [`Start`] is one for all unknown controllers.
+    fn guesses_mapping(&self) -> bool {
+        false
+    }
+
     /// Prepares a controller that has just been connected, before `joystick`.
     /// `player` counts from 0.
     fn open(&mut self, _device: &dyn HidDevice, _player: usize) {}
