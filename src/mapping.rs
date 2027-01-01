@@ -448,13 +448,33 @@ pub(crate) struct MappingDb {
     xinput: Option<Entry>,
 }
 
+const DIRECTINPUT: &str = include_str!("mappings/directinput.txt");
+
 /// SDL's mappings for the controllers that the system reads.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-const KNOWN: &str = include_str!("mappings/directinput.txt");
+const KNOWN: &str = DIRECTINPUT;
 #[cfg(target_os = "linux")]
 const KNOWN: &str = include_str!("mappings/linux.txt");
 #[cfg(target_os = "macos")]
 const KNOWN: &str = include_str!("mappings/macos.txt");
+
+/// The fields of SDL's mapping for this controller with DirectInput.
+pub(crate) fn directinput_fields(ids: (u16, u16)) -> Option<String> {
+    let mut db = MappingDb::default();
+    for line in DIRECTINPUT.lines() {
+        let guid = line.get(..32).and_then(|guid| guid.parse::<Guid>().ok());
+        if guid.is_some_and(|guid| (guid.vendor_id(), guid.product_id()) == ids) {
+            // They have all been tested.
+            let _ = db.add(line);
+        }
+    }
+    // Some models have several. Those with a checksum are for one name only.
+    let entry = db.entries.iter().find(|entry| entry.crc.is_none());
+    let entry = entry.or(db.entries.first())?;
+    let fields = entry.fields.split(',');
+    let fields = fields.filter(|field| !field.is_empty() && !field.starts_with("crc:"));
+    Some(fields.map(|field| format!("{field},")).collect())
+}
 
 impl MappingDb {
     /// Has the mappings that SDL has for this system.

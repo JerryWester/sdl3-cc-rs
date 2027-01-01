@@ -20,7 +20,9 @@ impl Tester {
     /// Fails if this isn't a browser that can read controllers.
     #[wasm_bindgen(constructor)]
     pub fn new() -> Result<Tester, JsError> {
-        let gamepads = Gamepads::new()?;
+        let mut gamepads = Gamepads::new()?;
+        // For controllers whose mapping is wrong.
+        gamepads.set_raw_events(true);
         Ok(Self { gamepads })
     }
 
@@ -51,7 +53,13 @@ impl Tester {
                     ),
                     None => Ok(()),
                 },
-                EventKind::Axis { .. } => Ok(()),
+                EventKind::RawButton { button, pressed } => {
+                    let action = if pressed { "down" } else { "up" };
+                    writeln!(lines, "{id}:     number {button} {action}")
+                }
+                EventKind::Axis { .. } | EventKind::RawAxis { .. } | EventKind::RawHat { .. } => {
+                    Ok(())
+                }
                 other => writeln!(lines, "{id}: {other:?}"),
             };
         }
@@ -76,6 +84,10 @@ impl Tester {
                 if gamepad.is_pressed(button) {
                     let _ = write!(text, "  {button:?}");
                 }
+            }
+            text.push_str("\n  Numbered axes:");
+            for (number, value) in gamepad.joystick().axes().enumerate() {
+                let _ = write!(text, "  {number}: {:+.2}", f32::from(value) / 32767.0);
             }
             text.push('\n');
         }

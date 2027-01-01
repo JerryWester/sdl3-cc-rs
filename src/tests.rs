@@ -1215,3 +1215,60 @@ fn browsers_have_others_too() {
     gamepads.update_at(ms(2));
     assert_eq!(pressed(&gamepads), [Button::DpadUp]);
 }
+
+/// The numbers that an Ultimate 2 had in Chromium and in Firefox on Windows.
+#[test]
+fn browsers_only_number_an_ultimate_2() {
+    let mut axes = [0.0; 10];
+    (axes[3], axes[4], axes[9]) = (-1.0, -1.0, 9.0 / 7.0);
+    let mut buttons = [(false, 0.0); 18];
+    let id = "8BitDo Ultimate 2 Wireless Controller (Vendor: 2dc8 Product: 6012)";
+    let (device, mut gamepads) = browser_pad(id, false, &browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    for &axis in Axis::ALL {
+        assert_eq!(gamepad.axis(axis), 0, "{axis:?}");
+    }
+    let numbers = [
+        (0, Button::South),
+        (1, Button::East),
+        (2, Button::RightPaddle2),
+        (3, Button::West),
+        (4, Button::North),
+        (5, Button::LeftPaddle2),
+        (6, Button::LeftShoulder),
+        (7, Button::RightShoulder),
+        (10, Button::Back),
+        (11, Button::Start),
+        (12, Button::Guide),
+        (13, Button::LeftStick),
+        (14, Button::RightStick),
+        (16, Button::LeftPaddle1),
+        (17, Button::RightPaddle1),
+    ];
+    for (now, (number, button)) in (2..).zip(numbers) {
+        buttons.fill((false, 0.0));
+        buttons[number] = (true, 1.0);
+        device.push(&browser::encode(&buttons, &axes));
+        gamepads.update_at(ms(now * 1000));
+        assert_eq!(pressed(&gamepads), [button], "{number}");
+    }
+    for (number, axis) in [
+        (0, Axis::LeftX),
+        (1, Axis::LeftY),
+        (2, Axis::RightX),
+        (5, Axis::RightY),
+        (3, Axis::LeftTrigger),
+        (4, Axis::RightTrigger),
+    ] {
+        let mut axes = axes;
+        axes[number] = 1.0;
+        device.push(&browser::encode(&buttons, &axes));
+        gamepads.update_at(ms(60_000 + number as u64));
+        let gamepad = gamepads.iter().next().unwrap();
+        for &other in Axis::ALL {
+            let expected = if other == axis { 32767 } else { 0 };
+            assert_eq!(gamepad.axis(other), expected, "{number} {other:?}");
+        }
+    }
+}

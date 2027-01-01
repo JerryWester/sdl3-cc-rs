@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use super::{Driver, Start};
 use crate::hid::{HidDevice, HidInfo, Source};
-use crate::ids::VENDOR_MICROSOFT;
+use crate::ids::*;
 use crate::joystick::{Joystick, hat};
+use crate::mapping::directinput_fields;
 
 /// More than any controller has, and what Emscripten allows.
 pub(crate) const MAX_PARTS: usize = 64;
@@ -43,6 +44,53 @@ const XBOX_ONE_S_BLUETOOTH: u16 = 0x02e0;
 const MAPPING: &str = "a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,\
     guide:b10,leftshoulder:b4,leftstick:b8,lefttrigger:a4,leftx:a0,lefty:a1,rightshoulder:b5,\
     rightstick:b9,righttrigger:a5,rightx:a2,righty:a3,start:b7,x:b2,y:b3,";
+
+/// The Ultimate 2 as browsers on Windows number its parts, outside of Xbox mode.
+/// Tested with a real one over Bluetooth, except for the upper two paddles,
+/// whose numbers are those of gamecontrollerdb.txt.
+const ULTIMATE_2: &str = "a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,\
+    guide:b12,leftshoulder:b6,leftstick:b13,lefttrigger:a3,leftx:a0,lefty:a1,paddle1:b17,\
+    paddle2:b16,paddle3:b2,paddle4:b5,rightshoulder:b7,rightstick:b14,righttrigger:a4,\
+    rightx:a2,righty:a5,start:b11,x:b3,y:b4,";
+
+/// The mapping for a controller that the browser has none for. SDL takes
+/// `MAPPING` then, which fits hardly any of them.
+fn raw_mapping(ids: (u16, u16)) -> Option<String> {
+    if let (VENDOR_8BITDO, ULTIMATE_2_BT | ULTIMATE_2_WIRELESS) = ids {
+        return Some(ULTIMATE_2.to_owned());
+    }
+    // Chrome and Firefox number buttons as DirectInput does. But an axis has
+    // the number of its HID usage, counted from X, while DirectInput counts only
+    // those that are there.
+    let fields = directinput_fields(ids)?;
+    let mut numbers: Vec<_> = fields.split(',').filter_map(|f| Some(axis(f)?.1)).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let places: &[(&str, &str)] = match (ids.0, &numbers[..]) {
+        // The right stick is nearly always Z and Rz.
+        (_, ["0", "1", "2", "3"]) => &[("3", "5")],
+        // As the Ultimate 2, which has these numbers with DirectInput too.
+        (VENDOR_8BITDO, ["0", "1", "3", "4"]) => &[("3", "2"), ("4", "5")],
+        _ => &[],
+    };
+    let fields = fields.split_terminator(',').map(|field| {
+        let moved = axis(field).and_then(|(start, number)| {
+            let (_, place) = places.iter().find(|(old, _)| *old == number)?;
+            let end = &field[start.len() + number.len()..];
+            Some(format!("{start}{place}{end},"))
+        });
+        moved.unwrap_or_else(|| format!("{field},"))
+    });
+    Some(fields.collect())
+}
+
+/// What is before the number of an axis in a mapping's field, and the number.
+fn axis(field: &str) -> Option<(&str, &str)> {
+    let (_, input) = field.split_once(':')?;
+    let number = input.trim_start_matches(['+', '-']).strip_prefix('a')?;
+    let start = &field[..field.len() - number.len()];
+    Some((start, number.trim_end_matches('~')))
+}
 
 /// `SDL_GetEmscriptenOSID`.
 fn system(user_agent: &str) -> u8 {
@@ -227,7 +275,10 @@ pub(super) fn start(info: &HidInfo, device: &dyn HidDevice) -> Option<Start> {
         ids: None,
         guid_type: kind,
         guid_version: None,
-        mapping: Some(MAPPING.to_owned()),
+        mapping: (kind == OS_WINDOWS)
+            .then(|| raw_mapping((info.vendor_id, info.product_id)))
+            .flatten()
+            .or(Some(MAPPING.to_owned())),
     })
 }
 
@@ -365,6 +416,31 @@ mod tests {
         assert_eq!(parse_id("Some-Pad"), ((0, 0), "Some-Pad"));
         assert_eq!(parse_id("Vendor: é"), ((0, 0), "Vendor: é"));
         assert_eq!(parse_id(""), ((0, 0), ""));
+    }
+
+    #[test]
+    fn axes_have_the_numbers_of_their_usages() {
+        let has = |ids, wanted: &str| {
+            let mapping = raw_mapping(ids).unwrap();
+            let is_there = |field: &str| mapping.split(',').any(|other| other == field);
+            assert!(wanted.split(',').all(is_there), "{mapping}");
+        };
+        has(
+            (VENDOR_8BITDO, ULTIMATE_2_BT),
+            "rightx:a2,righty:a5,lefttrigger:a3",
+        );
+        // Another one of 8BitDo's, and Logitech's Dual Action.
+        has(
+            (VENDOR_8BITDO, 0x6000),
+            "rightx:a2,righty:a5,lefttrigger:b8,leftstick:b13",
+        );
+        has(
+            (0x046d, 0xc216),
+            "leftx:a0,lefty:a1,rightx:a2,righty:a5,a:b1",
+        );
+        assert_eq!(raw_mapping((1, 1)), None);
+        assert_eq!(axis("-lefty:-a12~"), Some(("-lefty:-a", "12")));
+        assert_eq!(axis("a:b1"), None);
     }
 
     #[test]
