@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::drivers::browser;
 use crate::drivers::evdev::code::*;
 use crate::drivers::evdev::*;
 use crate::hid::Source;
@@ -1135,4 +1136,179 @@ fn macos_reads_other_controllers() {
     assert_eq!(pressed(&gamepads), [Button::South, Button::DpadUp]);
     let gamepad = gamepads.iter().next().unwrap();
     assert_eq!(gamepad.axis(Axis::LeftX), 32767);
+}
+
+/// One that a browser on Windows reads.
+fn browser_pad(id: &str, is_standard: bool, report: &[u8]) -> (Arc<FakeDevice>, Gamepads) {
+    // As Firefox has them.
+    let is_firefox = id.starts_with("2dc8-");
+    let agent = if is_firefox {
+        "Windows Firefox/140.0"
+    } else {
+        "Windows"
+    };
+    let device = Arc::new(FakeDevice::default());
+    device.set_feature(&[0, 3]);
+    device.push(report);
+    let system = Arc::new(FakeSystem::default());
+    let info = browser::info("browser:0".to_owned(), id, is_standard, true, agent);
+    system.plug(info, &device);
+    (device, Gamepads::with_backend(Box::new(system)))
+}
+
+#[test]
+fn browsers_have_a_standard() {
+    let mut buttons = [(false, 0.0); 18];
+    let id = "8BitDo Ultimate 2 (STANDARD GAMEPAD Vendor: 2dc8 Product: 6012)";
+    let (device, mut gamepads) = browser_pad(id, true, &browser::encode(&buttons, &[0.0; 4]));
+    let gamepad = gamepads.iter().next().unwrap();
+    let guid = gamepad.guid().to_string();
+    assert!(guid.starts_with("0300"), "{guid}");
+    assert!(guid.ends_with("c82d00001260000000000085"));
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 0);
+    assert!(!gamepad.has_button(Button::LeftPaddle1));
+    for index in [0, 8, 10, 12, 15, 16] {
+        buttons[index] = (true, 1.0);
+    }
+    buttons[7] = (true, 0.5);
+    device.push(&browser::encode(&buttons, &[1.0, -1.0, 0.0, 0.5]));
+    gamepads.update_at(ms(1));
+    let mut expected = [
+        Button::South,
+        Button::Back,
+        Button::LeftStick,
+        Button::Guide,
+        Button::DpadUp,
+        Button::DpadRight,
+    ];
+    let mut pressed = pressed(&gamepads);
+    expected.sort_by_key(|&button| button as usize);
+    pressed.sort_by_key(|&button| button as usize);
+    assert_eq!(pressed, expected);
+    let gamepad = gamepads.iter().next().unwrap();
+    let axes = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY];
+    let axes = axes.map(|axis| gamepad.axis(axis));
+    assert_eq!(axes, [32767, -32767, 0, 16383]);
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 0);
+    assert!((16000..17000).contains(&gamepad.axis(Axis::RightTrigger)));
+
+    let gamepad = gamepads.iter_mut().next().unwrap();
+    gamepad.rumble(1, 2, ms(100)).unwrap();
+    while device.written.lock().unwrap().is_empty() {
+        std::thread::yield_now();
+    }
+    gamepad.rumble_triggers(3, 4, ms(100)).unwrap();
+    drop(gamepads);
+    let written = device.written.lock().unwrap();
+    assert_eq!(written[0], [0, 1, 0, 2, 0, 0, 0, 0, 0]);
+    assert_eq!(*written.last().unwrap(), [0; 9]);
+}
+
+#[test]
+fn browsers_have_others_too() {
+    let buttons = [(false, 0.0); 12];
+    let mut axes = [0.0; 10];
+    axes[9] = 9.0 / 7.0;
+    let (device, mut gamepads) = browser_pad("Pad", false, &browser::encode(&buttons, &axes));
+    let guid = gamepads.iter().next().unwrap().guid().to_string();
+    assert!(guid.starts_with("0000"), "{guid}");
+    assert!(guid.ends_with("506164000000000000000005"), "{guid}");
+    axes[9] = -1.0;
+    device.push(&browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(1));
+    assert_eq!(pressed(&gamepads), [Button::DpadUp]);
+    // A report of something else.
+    device.push(&browser::encode(&[(true, 1.0); 3], &axes));
+    gamepads.update_at(ms(2));
+    assert_eq!(pressed(&gamepads), [Button::DpadUp]);
+}
+
+/// The numbers that an Ultimate 2 had in Chromium on Windows.
+#[test]
+fn browsers_only_number_an_ultimate_2() {
+    let mut axes = [0.0; 10];
+    (axes[3], axes[4], axes[9]) = (-1.0, -1.0, 9.0 / 7.0);
+    let mut buttons = [(false, 0.0); 18];
+    let id = "8BitDo Ultimate 2 Wireless Controller (Vendor: 2dc8 Product: 6012)";
+    let (device, mut gamepads) = browser_pad(id, false, &browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    for &axis in Axis::ALL {
+        assert_eq!(gamepad.axis(axis), 0, "{axis:?}");
+    }
+    let numbers = [
+        (0, Button::South),
+        (1, Button::East),
+        (2, Button::RightPaddle2),
+        (3, Button::West),
+        (4, Button::North),
+        (5, Button::LeftPaddle2),
+        (6, Button::LeftShoulder),
+        (7, Button::RightShoulder),
+        (10, Button::Back),
+        (11, Button::Start),
+        (12, Button::Guide),
+        (13, Button::LeftStick),
+        (14, Button::RightStick),
+        (16, Button::LeftPaddle1),
+        (17, Button::RightPaddle1),
+    ];
+    for (now, (number, button)) in (2..).zip(numbers) {
+        buttons.fill((false, 0.0));
+        buttons[number] = (true, 1.0);
+        device.push(&browser::encode(&buttons, &axes));
+        gamepads.update_at(ms(now * 1000));
+        assert_eq!(pressed(&gamepads), [button], "{number}");
+    }
+    for (number, axis) in [
+        (0, Axis::LeftX),
+        (1, Axis::LeftY),
+        (2, Axis::RightX),
+        (5, Axis::RightY),
+        (3, Axis::LeftTrigger),
+        (4, Axis::RightTrigger),
+    ] {
+        let mut axes = axes;
+        axes[number] = 1.0;
+        device.push(&browser::encode(&buttons, &axes));
+        gamepads.update_at(ms(60_000 + number as u64));
+        let gamepad = gamepads.iter().next().unwrap();
+        for &other in Axis::ALL {
+            let expected = if other == axis { 32767 } else { 0 };
+            assert_eq!(gamepad.axis(other), expected, "{number} {other:?}");
+        }
+    }
+}
+
+/// Firefox leaves the Ultimate 2's triggers out of the axes.
+#[test]
+fn firefox_has_only_buttons_for_an_ultimate_2s_triggers() {
+    let mut buttons = [(false, 0.0); 18];
+    let mut axes = [0.0; 10];
+    axes[9] = 9.0 / 7.0;
+    let id = "2dc8-6012-8BitDo Ultimate 2 Wireless Controller";
+    let (device, mut gamepads) = browser_pad(id, false, &browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(1));
+    let gamepad = gamepads.iter().next().unwrap();
+    let guid = gamepad.guid().to_string();
+    assert!(guid.ends_with("c82d00001260000000000005"), "{guid}");
+    for &axis in Axis::ALL {
+        assert_eq!(gamepad.axis(axis), 0, "{axis:?}");
+    }
+    buttons[8] = (true, 1.0);
+    device.push(&browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(2));
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 0);
+    buttons[8] = (false, 0.0);
+    (buttons[9], buttons[17]) = ((true, 1.0), (true, 1.0));
+    axes[5] = 1.0;
+    device.push(&browser::encode(&buttons, &axes));
+    gamepads.update_at(ms(3));
+    assert_eq!(pressed(&gamepads), [Button::RightPaddle1]);
+    let gamepad = gamepads.iter().next().unwrap();
+    assert_eq!(gamepad.axis(Axis::LeftTrigger), 0);
+    assert_eq!(gamepad.axis(Axis::RightTrigger), 32767);
+    assert_eq!(gamepad.axis(Axis::RightY), 32767);
 }

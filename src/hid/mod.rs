@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use crate::ids::{FLYDIGI_CONTROLLERS, VENDOR_VALVE};
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod browser;
 #[cfg(windows)]
 mod directinput;
 #[cfg(any(target_os = "macos", test))]
@@ -51,6 +53,9 @@ pub(crate) enum Source {
     Evdev(u16),
     /// macOS's IOKit. The reports are those of `drivers::generic`.
     IoKit,
+    /// A browser. This has the system that it runs on, and whether the browser
+    /// knows what the parts are. The reports are those of `drivers::browser`.
+    Browser(u8),
 }
 
 /// What enumeration tells about a HID device.
@@ -116,7 +121,22 @@ pub(crate) fn system_backend() -> crate::Result<Box<dyn HidBackend>> {
     {
         Ok(Box::new(macos::MacHid::new()))
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        match browser::BrowserHid::new() {
+            Ok(backend) => Ok(Box::new(backend)),
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                Err(crate::Error::UnsupportedPlatform)
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "macos",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         Err(crate::Error::UnsupportedPlatform)
     }

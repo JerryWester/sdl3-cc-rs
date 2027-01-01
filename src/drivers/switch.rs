@@ -9,9 +9,10 @@
 //! that always.
 
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{Driver, Start, hat_from_clock, remap};
+use crate::Instant;
 use crate::hid::{Bus, HidDevice, HidInfo, PACKET_LENGTH};
 use crate::ids::*;
 use crate::joystick::{Joystick, hat};
