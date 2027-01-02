@@ -11,6 +11,17 @@ use sdl3_cc_rs::{
 };
 use wasm_bindgen::prelude::*;
 
+/// Where the button is, if it is one of the four main ones.
+fn picture(part: SetupPart) -> String {
+    let faces = [Button::North, Button::West, Button::East, Button::South];
+    let faces = faces.map(SetupPart::Button);
+    if !faces.contains(&part) {
+        return String::new();
+    }
+    let [north, west, east, south] = faces.map(|face| if face == part { '●' } else { '○' });
+    format!("\n    {north}\n  {west}   {east}\n    {south}\n\n")
+}
+
 /// What the page has.
 #[wasm_bindgen]
 pub struct Tester {
@@ -141,8 +152,9 @@ impl Tester {
         } else {
             self.note.as_str()
         };
+        let picture = picture(part);
         Some(format!(
-            "{name}, {number} of {count}\n{}.\n{release}",
+            "{name}, {number} of {count}\n{}.\n{picture}{release}",
             part.prompt()
         ))
     }

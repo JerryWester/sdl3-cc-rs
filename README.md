@@ -29,7 +29,7 @@ the tables below show.
 
 | Controller | Tested with a real one |
 | --- | --- |
-| 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth |
+| 8BitDo Ultimate 2 | Yes, on Windows over Bluetooth, also in Firefox |
 | Xbox controllers (XInput) | Yes, with an 8BitDo Ultimate 2 in Xbox mode |
 | Steam Controllers of 2015 and 2026 | No |
 | PS4 and PS5 controllers, those of other companies too | No |
@@ -132,8 +132,8 @@ loop {
 
 ## Controllers with wrong or missing buttons
 
-`MappingSetup` asks the player for one part after the other, such as "Press the
-bottom button", and makes a mapping of the answers. The program shows the prompts
+`MappingSetup` asks the player for one part after the other, such as "Press up
+on the D-pad", and makes a mapping of the answers. The program shows the prompts
 and saves the mapping. `Gamepad::is_mapping_a_guess` and `Gamepad::has_mapping` tell
 when to offer that. `examples/web.html` shows how it can look.
 
