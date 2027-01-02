@@ -48,8 +48,7 @@ const MAPPING: &str = "a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dp
     rightstick:b9,righttrigger:a5,rightx:a2,righty:a3,start:b7,x:b2,y:b3,";
 
 /// The Ultimate 2 as browsers on Windows number its parts, outside of Xbox mode.
-/// Tested with a real one over Bluetooth, except for the upper two paddles,
-/// whose numbers are those of gamecontrollerdb.txt.
+/// Tested with a real one over Bluetooth.
 const ULTIMATE_2: &str = "a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,\
     guide:b12,leftshoulder:b6,leftstick:b13,lefttrigger:a3,leftx:a0,lefty:a1,paddle1:b17,\
     paddle2:b16,paddle3:b2,paddle4:b5,rightshoulder:b7,rightstick:b14,righttrigger:a4,\

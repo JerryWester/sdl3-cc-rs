@@ -60,14 +60,17 @@ impl SetupPart {
         Self::Button(Button::RightPaddle2),
     ];
 
-    /// Words for the player, in English, such as "Press the bottom button".
+    /// Words for the player, in English, such as "Press up on the D-pad".
+    ///
+    /// For the four main buttons, a picture helps to avoid mix-ups: what is
+    /// printed on them differs, so the words can only say where they are.
     pub fn prompt(self) -> &'static str {
         match self {
             Self::Button(button) => match button {
-                Button::South => "Press the bottom one of the four main buttons",
-                Button::East => "Press the right one of the four main buttons",
-                Button::West => "Press the left one of the four main buttons",
-                Button::North => "Press the top one of the four main buttons",
+                Button::South => "Of the four main buttons, press the lowest",
+                Button::East => "Of the four main buttons, press the rightmost",
+                Button::West => "Of the four main buttons, press the leftmost",
+                Button::North => "Of the four main buttons, press the highest",
                 Button::Back => "Press Back, Select, Share or Minus",
                 Button::Guide => "Press Home, or the button with the logo",
                 Button::Start => "Press Start, Menu, Options or Plus",
